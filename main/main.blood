@@ -1,0 +1,46 @@
+/// GlowTrail: a glowing trail for the mouse.
+///
+/// One thread has the icon, the menu, the hotkey and the settings file, the other one has the window and draws.
+/// `--quiet` is for checks: everything works as usual, but there is no icon and the trail can't be seen.
+namespace glowtrail
+
+struct Work { mail: std.sync.Shared<std.sync.Mutex<app.Mail>>, opacity: u8 }
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } { provide { win.Win, std.sys.Host, std.sys.Threads.Live } {
+        let quiet = std.os.args().contains("--quiet")
+        // pixels as they are, so that the trail is under the mouse on every monitor
+        let _ = win.Win.dpi_aware(0xFFFFFFFFFFFFFFFC)
+        let trial = win.variable("GLOWTRAIL_FOLDER") != ""
+        let turn = win.Win.mutex_new(0, 0, win.wide(if trial { "Local\\GlowTrail.Trial" } else { "Local\\GlowTrail.Instance" }))
+        if win.Win.last_error() == 183 {
+            if !quiet { let _ = win.Win.message_box(0, win.wide("GlowTrail is already running. Look for its icon in the notification area."), win.wide("GlowTrail"), 0x40) }
+            return 1
+        }
+        let settings = app.Settings.load()
+        if !win.exists(app.file()) { let _ = settings.save() }
+        let mail = std.sync.Shared.new_mutex(move app.Mail { settings })
+        let work = Work { mail: mail.share(), opacity: if quiet { 1 } else { 255 } }
+        match std.sys.Thread.spawn(move work, std.sys.Thread.Options {}, { move w => draw_all(move w) }) {
+            .Ok(thread) => {
+                app.serve(mail, settings, quiet)
+                let id = mail.with_mutex({ mut m =>
+                    m.quit = true
+                    m.thread
+                })
+                let _ = win.Win.thread_post(id, win.WAKE, 0, 0)
+                thread.join()
+            }
+            .Err(e) => std.sync.Shared.release_mutex(move e.arg.mail)
+        }
+        std.sync.Shared.release_mutex(move mail)
+        let _ = win.Win.close(turn)
+    } }
+    0
+}
+
+priv fn draw_all(move w: Work) needs { win.Win } {
+    let Work { mail, opacity } = w
+    app.draw_until_the_end(mail, opacity)
+    std.sync.Shared.release_mutex(move mail)
+}

@@ -1,0 +1,91 @@
+/// The settings, their file and the menu.
+namespace settings_tests
+
+const D: app.Settings = app.Settings {}
+
+test "the file says what the settings are" {
+    let s = app.Settings { enabled: false, preset: app.CUSTOM, width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6, taper: 0.5, follow: 0.35, sparks: false, clicks: false, high_contrast: true, hide_fullscreen: false, outer: 0x010203, mid: 0xA0B0C0, inner: 0xFFFFFF }
+    assert(app.parse(s.text(), D) == s)
+    assert(app.parse(D.text(), s) == D)
+    for i in 0..app.PRESETS { assert(app.parse(app.Settings { preset: i, ..D }.text(), D).preset == i) }
+}
+
+test "the file of the Rust version" {
+    let text = "; GlowTrail settings. Save this file and the change applies right away.\r\n[trail]\r\nenabled = true\r\n; synthwave, ice\r\npreset = spectrum\r\nwidth = 3\r\nlength = 1600\r\nglow = 30\r\nfade = 1.6\r\ntaper = 0.85\r\nfollow = 0.75\r\nsparks = true\r\nhigh_contrast = true\r\nhide_fullscreen = false\r\n"
+    assert(app.parse(text, D) == app.Settings { preset: app.SPECTRUM, width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6, high_contrast: true, hide_fullscreen: false, ..D })
+}
+
+test "what makes no sense changes nothing" {
+    for text in ["", "width", "width =", "= 5", "width = thick", "width = nan", "preset = nope", "enabled = maybe", "custom = 12, 34", "custom = GGGGGG, 000000, 000000", "colour = red", "\u{FEFF}[trail]", "ü = ü", "width = 7 = 7", "====", "\0\0\0"] { assert(app.parse(text, D) == D) }
+}
+
+test "everything stays within its limits" {
+    assert(app.parse("width = 9999\nlength = -5\nglow = 1e30\nfade = 0\ntaper = inf\nfollow = -inf", D) == app.Settings { width: 40.0, length: 20.0, glow: 80.0, fade: 0.05, ..D })
+    assert(app.parse("WIDTH = 5\n  Preset  =  ICE  \nSparks=OFF", D) == app.Settings { width: 5.0, preset: 1, sparks: false, ..D })
+    assert(app.parse("custom = #ff0000, 00FF00,#0000Ff", D).mid == 0x00FF00)
+}
+
+fn labels(lines: [app.Line]) -> str {
+    let out = ""
+    for l in lines { out.push("${l.text}|${labels(l.sub)}") }
+    out
+}
+
+test "nobody gets told about the blood" {
+    assert(!labels(app.menu_of(D, false, true, false)).contains("Rage"))
+    assert(!D.text().contains("blood"))
+    assert(labels(app.menu_of(D, false, true, true)).contains("Blood Rage"))
+    // whoever has found it can see that it is on, and get away from it
+    let s = app.parse("preset = blood", D)
+    assert(s.kind() == .Blood)
+    assert(labels(app.menu_of(s, false, true, false)).contains("Blood Rage"))
+}
+
+fn marked(lines: [app.Line], mut out: Vec<app.Do>, mut all: Vec<app.Do>) {
+    for l in lines {
+        if l.act is .Some(a) {
+            all.push(a)
+            if l.mark { out.push(a) }
+        }
+        marked(l.sub, mut out, mut all)
+    }
+}
+
+test "every line of the menu does what it says" {
+    let (on, all): (Vec<app.Do>, Vec<app.Do>) = ([], [])
+    marked(app.menu_of(D, false, true, true), mut on, mut all)
+    // colour, width, length, glow, fade, motion, and the four that are on
+    assert(on.len() == 10)
+    for a in all {
+        let s = D.after(a)
+        assert(s == s.sane())
+        let (now, _all): (Vec<app.Do>, Vec<app.Do>) = ([], [])
+        marked(app.menu_of(s, false, true, false), mut now, mut _all)
+        match a {
+            .Colour(_) | .Width(_) | .Length(_) | .Glow(_) | .Fade(_) | .Motion(_) => assert(now.contains(a))
+            .Startup | .Edit | .Quit | .Reset => assert(s == D)
+            _ => assert(s != D && s.after(a) == D)
+        }
+    }
+}
+
+test "colours for everything" {
+    for i in 0..app.PRESETS { for contrast in [false, true] {
+        let s = app.Settings { preset: i, high_contrast: contrast, ..D }
+        let p = s.palette()
+        assert(p.len() == draw.LEVELS || p.len() == draw.LEVELS * draw.ROWS)
+        for row in 0..p.len() / draw.LEVELS {
+            assert(p[row * draw.LEVELS] == 0)
+            assert(p[row * draw.LEVELS + draw.LEVELS - 1] >> 24 == 255)
+        }
+        // no colour is brighter than what it covers, or Windows would make light out of it
+        for c in p { for k in [0u32, 8, 16] { if (c >> k) & 255 > c >> 24 { std.test.fail_msg("too bright in $i") } } }
+        // the icon can be seen well, whether the trail is on or off
+        for size in [16u64, 20, 24, 32, 64] { for enabled in [false, true] {
+            let most: u32 = 0
+            for c in app.picture(size, app.Settings { enabled, ..s }) { most = std.num.max(most, c >> 24) }
+            if most < 240 { std.test.fail_msg("only $most in $i, $size, $enabled") }
+        } }
+        assert(app.picture(16, app.Settings { enabled: false, ..s }).len() == 256)
+    } }
+}

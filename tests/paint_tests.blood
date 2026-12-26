@@ -1,0 +1,47 @@
+/// Draws a trail into a picture, without a window. For tests and for looking at.
+namespace paint_tests
+
+pub struct Canvas { pub w: u64, pub h: u64, pub px: Vec<u32> = [], heat: draw.Heat = draw.Heat {} }
+
+pub fn Canvas.new(w: u64, h: u64) -> Canvas { Canvas { w, h, px: Vec.filled(w * h, 0) } }
+
+pub fn Canvas.show(mut c: Canvas, t: draw.Trail, palette: [u32]) {
+    c.heat.begin(c.w, c.h)
+    for s in t.strokes { c.heat.stroke(s) }
+    for r in t.rings { c.heat.ring(r) }
+    for y in 0..c.h {
+        let line = c.px.items.slice_mut(y * c.w, (y + 1) * c.w)
+        line.fill(0)
+        let (a, b) = c.heat.span(y)
+        if a < b { c.heat.colour(y, palette, mut c.px.items.slice_mut(y * c.w + a, y * c.w + b)) }
+    }
+}
+
+/// The picture on a background, as a file every program can open.
+pub fn Canvas.bmp(c: Canvas, back: u32) -> Vec<u8> {
+    let out: Vec<u8> = b"BM"
+    let size = c.w * c.h * 4
+    for v in [54 + size, 0, 54, 40, c.w, c.h, 1 | (32 << 16), 0, size, 0, 0, 0, 0] { put(mut out, v.to_u32()) }
+    let y = c.h
+    while y > 0 {
+        y -= 1
+        for x in 0..c.w { put(mut out, over(c.px[y * c.w + x], back)) }
+    }
+    out
+}
+
+fn put(mut out: Vec<u8>, v: u32) { for i in 0u32..4 { out.push(((v >> (i * 8)) & 255).to_u8()) } }
+
+/// What Windows makes of a pixel in front of something.
+pub fn over(p: u32, back: u32) -> u32 {
+    let rest = 255 - (p >> 24)
+    let out: u32 = 0xFF000000
+    for s in [0u32, 8, 16] { out = out | (std.num.min(((p >> s) & 255) + (((back >> s) & 255) * rest + 127) / 255, 255) << s) }
+    out
+}
+
+/// Where a hand could move the mouse: loops of different sizes, some fast, some slow.
+pub fn hand(t: f64, w: f32, h: f32) -> (f32, f32) {
+    let x = t.to_f32()
+    (w * (0.5 + 0.40 * (x * 2.9).sin() * (0.8 + 0.2 * (x * 0.7).cos())), h * (0.45 + 0.33 * (x * 4.3 + 0.6).sin()))
+}

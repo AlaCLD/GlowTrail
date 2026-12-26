@@ -1,0 +1,265 @@
+/// Everything this program asks of Windows.
+namespace win
+
+pub shareable extern service Win {
+    // memory
+    fn put_longs_to(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
+    fn get_longs(@ptr mut out: [u32], from: u64, n: u64) -> u64 = "memcpy";
+    fn put_words(to: u64, @ptr from: [u16], n: u64) -> u64 = "memcpy";
+    fn put_quads(to: u64, @ptr from: [u64], n: u64) -> u64 = "memcpy";
+    fn heap() -> u64 = "GetProcessHeap";
+    fn alloc(heap: u64, flags: u32, n: u64) -> u64 = "HeapAlloc";
+    fn free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree";
+    fn wipe(to: u64, with: i32, n: u64) -> u64 = "memset";
+
+    // time, threads and programs
+    fn counter(mut out: u64) -> i32 = "QueryPerformanceCounter";
+    fn frequency(mut out: u64) -> i32 = "QueryPerformanceFrequency";
+    fn sleep(ms: u32) = "Sleep";
+    fn close(h: u64) -> i32 = "CloseHandle";
+    fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn timer_new(sec: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW";
+    fn timer_set(h: u64, @ptr due: [i64], period: i32, done: u64, arg: u64, wake: i32) -> i32 = "SetWaitableTimer";
+    fn mutex_new(sec: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn last_error() -> u32 = "GetLastError";
+    fn own_thread() -> u32 = "GetCurrentThreadId";
+    fn own_process() -> u64 = "GetCurrentProcess";
+    fn process_times(h: u64, mut made: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes";
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn module_path(h: u64, @ptr mut out: [u16], n: u32) -> u32 = "GetModuleFileNameW";
+    fn variable(@ptr name: [u16], @ptr mut out: [u16], n: u32) -> u32 = "GetEnvironmentVariableW";
+    fn library(@ptr name: [u16], zero: u64, how: u32) -> u64 = "LoadLibraryExW";
+    fn library_find(module: u64, name: u64) -> u64 = "GetProcAddress";
+    @indirect fn f_i(f: u64, a: i32) -> i32;
+    @indirect fn f_do(f: u64);
+
+    // files
+    fn file_open(@ptr name: [u16], access: u32, share: u32, sec: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    fn file_read(h: u64, @ptr mut out: [u8], n: u32, mut done: u32, over: u64) -> i32 = "ReadFile";
+    fn file_write(h: u64, @ptr from: [u8], n: u32, mut done: u32, over: u64) -> i32 = "WriteFile";
+    fn file_size(h: u64, mut out: u64) -> i32 = "GetFileSizeEx";
+    fn file_move(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+    fn file_kind(@ptr name: [u16]) -> u32 = "GetFileAttributesW";
+    fn folder_new(@ptr name: [u16], sec: u64) -> i32 = "CreateDirectoryW";
+    fn folder_watch(@ptr name: [u16], below: i32, what: u32) -> u64 = "FindFirstChangeNotificationW";
+    fn folder_again(h: u64) -> i32 = "FindNextChangeNotification";
+    fn folder_done(h: u64) -> i32 = "FindCloseChangeNotification";
+
+    // registry
+    fn reg_text(h: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, kind: u64, @ptr mut out: [u16], mut n: u32) -> i32 = "RegGetValueW";
+    fn reg_set(h: u64, @ptr key: [u16], @ptr value: [u16], kind: u32, @ptr data: [u16], n: u32) -> i32 = "RegSetKeyValueW";
+    fn reg_drop(h: u64, @ptr key: [u16], @ptr value: [u16]) -> i32 = "RegDeleteKeyValueW";
+
+    // messages
+    fn message_peek(@ptr mut msg: [u64], window: u64, from: u32, to: u32, take: u32) -> i32 = "PeekMessageW";
+    fn message_translate(@ptr msg: [u64]) -> i32 = "TranslateMessage";
+    fn message_send_on(@ptr msg: [u64]) -> i64 = "DispatchMessageW";
+    fn message_post(window: u64, what: u32, w: u64, l: u64) -> i32 = "PostMessageW";
+    fn message_number(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn message_wait(n: u32, @ptr h: [u64], ms: u32, what: u32, how: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    fn message_box(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW";
+    fn thread_post(thread: u32, what: u32, w: u64, l: u64) -> i32 = "PostThreadMessageW";
+    fn hotkey(window: u64, id: i32, held: u32, key: u32) -> i32 = "RegisterHotKey";
+    fn hotkey_end(window: u64, id: i32) -> i32 = "UnregisterHotKey";
+
+    // windows
+    @c_symbol("glowtrail_window") fn own_window() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
+    fn class_new(@ptr about: [u64]) -> u16 = "RegisterClassExW";
+    fn window_new(look: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, me: u64, arg: u64) -> u64 = "CreateWindowExW";
+    fn window_end(h: u64) -> i32 = "DestroyWindow";
+    fn window_default(h: u64, msg: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
+    fn window_show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn window_front(h: u64) -> i32 = "SetForegroundWindow";
+    fn window_place(h: u64, after: u64, x: i32, y: i32, w: i32, hi: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn window_paint(h: u64, about: u64) -> i32 = "UpdateLayeredWindowIndirect";
+    fn wait_for_picture() -> i32 = "DwmFlush";
+    fn dpi_aware(how: u64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn dpi_of(screen: u64, kind: i32, mut x: u32, mut y: u32) -> i32 = "GetDpiForMonitor";
+    fn screen_at(at: u64, or: u32) -> u64 = "MonitorFromPoint";
+    fn metric(what: i32) -> i32 = "GetSystemMetrics";
+    fn busy(mut state: i32) -> i32 = "SHQueryUserNotificationState";
+
+    // the mouse
+    fn mouse_at(@ptr mut at: [i32]) -> i32 = "GetCursorPos";
+    fn mouse_info(@ptr mut info: [u32]) -> i32 = "GetCursorInfo";
+    fn raw_input(@ptr what: [u64], n: u32, size: u32) -> i32 = "RegisterRawInputDevices";
+    fn key_now(k: i32) -> i16 = "GetAsyncKeyState";
+
+    // drawing
+    fn dc_new(like: u64) -> u64 = "CreateCompatibleDC";
+    fn dc_end(dc: u64) -> i32 = "DeleteDC";
+    fn dc_take(dc: u64, what: u64) -> u64 = "SelectObject";
+    fn gdi_done() -> i32 = "GdiFlush";
+    fn bitmap_new(dc: u64, @ptr about: [u32], how: u32, mut bits: u64, part: u64, at: u32) -> u64 = "CreateDIBSection";
+    fn bitmap_mask(w: i32, h: i32, planes: u32, depth: u32, @ptr bits: [u8]) -> u64 = "CreateBitmap";
+    fn drawn_end(h: u64) -> i32 = "DeleteObject";
+    fn icon_make(@ptr about: [u64]) -> u64 = "CreateIconIndirect";
+    fn icon_end(h: u64) -> i32 = "DestroyIcon";
+
+    // the notification area and its menu
+    fn icon_notify(what: u32, @ptr about: [u8]) -> i32 = "Shell_NotifyIconW";
+    fn menu_new() -> u64 = "CreatePopupMenu";
+    fn menu_add(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn menu_ask(menu: u64, flags: u32, x: i32, y: i32, window: u64, more: u64) -> i32 = "TrackPopupMenuEx";
+    fn menu_end(menu: u64) -> i32 = "DestroyMenu";
+    fn shell_open(window: u64, @ptr verb: [u16], @ptr what: [u16], args: u64, dir: u64, how: i32) -> u64 = "ShellExecuteW";
+}
+
+pub const FOREVER: u32 = 0xFFFFFFFF
+pub const NOTHING: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// Something happened to the icon in the notification area.
+pub const FROM_ICON: u32 = 0x800A
+/// Come and look: the settings have changed, or it is time to end.
+pub const WAKE: u32 = 0x8001
+/// The taskbar was started anew and has forgotten all icons.
+pub const TASKBAR: u32 = 0x800B
+pub const CLOSE: u32 = 0x800C
+pub const DISPLAYS: u32 = 0x800D
+
+/// Both windows. What matters is passed on to the thread the window belongs to, as a message of its own, so
+/// that nothing has to be remembered here.
+@c_fn("glowtrail_window")
+pub fn on_message(h: u64, msg: u32, w: u64, l: u64) -> u64 {
+    provide { std.Unsafe } { provide { Win } { receive(h, msg, w, l) } }
+}
+
+priv fn receive(h: u64, msg: u32, w: u64, l: u64) -> u64 needs { Win } {
+    match msg {
+        // WM_NCHITTEST: the mouse goes through
+        0x0084 => return NOTHING
+        // WM_MOUSEACTIVATE: never takes the focus
+        0x0021 => return 3
+        // WM_DPICHANGED: the size is set with every picture
+        0x02E0 => return 0
+        FROM_ICON => tell(FROM_ICON, l & 0xFFFF)
+        // WM_CLOSE, and WM_ENDSESSION
+        0x0010 => tell(CLOSE, 0)
+        0x0016 => if w != 0 { tell(CLOSE, 0) }
+        // WM_DISPLAYCHANGE
+        0x007E => tell(DISPLAYS, 0)
+        _ => {
+            // only names that programs agree on are this high, and this is the one everybody gets
+            if msg < 0xC000 || msg != Win.message_number(wide("TaskbarCreated")) { return Win.window_default(h, msg, w, l) }
+            tell(TASKBAR, 0)
+        }
+    }
+    0
+}
+
+priv fn tell(what: u32, w: u64) needs { Win } { let _ = Win.thread_post(Win.own_thread(), what, w, 0) }
+
+/// Makes a window nobody sees yet.
+pub fn window(class: str, look: u32) -> u64 needs { Win } {
+    let name = wide(class)
+    let me = Win.module(0)
+    // Windows wants to know where the name is, so it needs a place that stays
+    let at = Win.alloc(Win.heap(), 8, name.len() * 2)
+    let _ = Win.put_words(at, name, name.len() * 2)
+    let about: [u64; 10] = [80, std.ffi.CFn.raw(Win.own_window()), 0, me, 0, 0, 0, 0, at, 0]
+    let _ = Win.class_new(about)
+    Win.window_new(look, name, name, 0x80000000, 0, 0, 1, 1, 0, 0, me, 0)
+}
+
+/// The next message, if there is one: what it is, and what came with it. Messages for a window go there.
+pub fn next(mut msg: [u64; 6]) -> Option<(u32, u64)> needs { Win } {
+    while Win.message_peek(mut msg, 0, 0, 0, 1) != 0 {
+        if msg[0] == 0 { return .Some((msg[1].to_u32(), msg[2])) }
+        let _ = Win.message_translate(msg)
+        let _ = Win.message_send_on(msg)
+    }
+    .None
+}
+
+// ---- text ----
+
+/// UTF-16 with a zero at the end, the way Windows wants it.
+pub fn wide(s: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(s)
+    out.push(0)
+    out
+}
+
+/// Text from UTF-16, up to the first zero.
+pub fn text_of(w: [u16]) -> str {
+    let n: u64 = 0
+    while n < w.len() && w[n] != 0 { n += 1 }
+    std.utf16.utf16_to_utf8_lossy(w[0..n])
+}
+
+// ---- time ----
+
+/// Seconds on a clock that never jumps.
+pub fn now() -> f64 needs { Win } {
+    let f: u64 = 1
+    let t: u64 = 0
+    let _ = Win.frequency(mut f)
+    let _ = Win.counter(mut t)
+    (t / f).to_f64() + (t % f).to_f64() / f.to_f64()
+}
+
+/// How many seconds of a processor this program has used.
+pub fn used() -> f64 needs { Win } {
+    let (a, b, kernel, user) = (0u64, 0u64, 0u64, 0u64)
+    let _ = Win.process_times(Win.own_process(), mut a, mut b, mut kernel, mut user)
+    (kernel + user).to_f64() / 10000000.0
+}
+
+// ---- files ----
+
+/// The text in a file. None if it can't be read right now.
+pub fn read_text(path: str) -> Option<str> needs { Win } {
+    // others may write and replace it at the same time
+    let h = Win.file_open(wide(path), 0x80000000, 7, 0, 3, 0x80, 0)
+    if h == NOTHING { return .None }
+    defer { let _ = Win.close(h) }
+    let size: u64 = 0
+    let _ = Win.file_size(h, mut size)
+    if size > 1024 * 1024 { return .None }
+    let out: Vec<u8> = Vec.zeroed_u8(size)
+    let done: u32 = 0
+    if size > 0 && Win.file_read(h, mut out, size.to_u32(), mut done, 0) == 0 { return .None }
+    out.truncate(done.to_u64())
+    .Some(std.text.from_utf8_lossy(out))
+}
+
+/// Replaces a file in one go, so that nobody ever sees half of it. Says whether that worked.
+pub fn write_text(path: str, text: str) -> bool needs { Win } {
+    let draft = "$path.new"
+    let data = std.bytes.of_str(text)
+    let h = Win.file_open(wide(draft), 0x40000000, 0, 0, 2, 0x80, 0)
+    if h == NOTHING { return false }
+    let done: u32 = 0
+    let good = Win.file_write(h, data, data.len().to_u32(), mut done, 0) != 0 && done.to_u64() == data.len()
+    let _ = Win.close(h)
+    good && Win.file_move(wide(draft), wide(path), 1) != 0
+}
+
+pub fn exists(path: str) -> bool needs { Win } { Win.file_kind(wide(path)) != 0xFFFFFFFF }
+
+pub fn make_folder(path: str) needs { Win } { let _ = Win.folder_new(wide(path), 0) }
+
+/// Something from the environment, or nothing.
+pub fn variable(name: str) -> str needs { Win } {
+    let b: Vec<u16> = Vec.filled(2048, 0)
+    if Win.variable(wide(name), mut b, 2048) == 0 { "" } else { text_of(b) }
+}
+
+/// Where this program is.
+pub fn own_path() -> str needs { Win } {
+    let b: Vec<u16> = Vec.filled(2048, 0)
+    let _ = Win.module_path(0, mut b, 2047)
+    text_of(b)
+}
+
+// ---- little pieces of memory ----
+
+pub fn put32(mut b: [u8], at: u64, v: u32) { for i in 0u64..4 { b[at + i] = ((v >> (i.to_u32() * 8)) & 255).to_u8() } }
+pub fn put64(mut b: [u8], at: u64, v: u64) {
+    put32(mut b, at, v.to_u32())
+    put32(mut b, at + 4, (v >> 32).to_u32())
+}
+pub fn put16(mut b: [u8], at: u64, v: u16) {
+    b[at] = (v & 255).to_u8()
+    b[at + 1] = (v >> 8).to_u8()
+}

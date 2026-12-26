@@ -1,0 +1,247 @@
+/// Where the trail is drawn before it gets its colours. Every pixel only knows how hot it is, and which
+/// row of the palette it takes its colour from. The hottest stroke over a pixel wins, so strokes that
+/// overlap don't get brighter, and one look into the palette turns heat into colour.
+namespace draw
+
+/// How many steps of heat there are, and how many rows a palette has.
+pub const LEVELS: u64 = 1024
+pub const ROWS: u64 = 256
+
+/// How hot the glow right next to a stroke is, compared to the stroke.
+pub const PEAK: f32 = 0.62
+
+/// One end of a stroke: where it is, how thick it is there (as a radius), how strong, how far it glows,
+/// and its row in the palette, where 1 is once through all of them.
+@derive(Copy, std.Eq, Show)
+pub struct End {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub r: f32 = 0.0
+    pub a: f32 = 1.0
+    pub g: f32 = 0.0
+    pub p: f32 = 0.0
+}
+
+/// `soft` is how many pixels its edge takes, counted inwards. One is a clean edge.
+@derive(Copy)
+pub struct Stroke { pub from: End, pub to: End, pub soft: f32 = 1.0 }
+
+/// How much room it needs, glow included: left, top, right and bottom.
+pub fn Stroke.room(s: Stroke) -> [f32; 4] {
+    let (a, b) = (s.from, s.to)
+    let by = std.f32.max(std.f32.max(a.r, b.r), 0.0) + std.f32.max(a.g, b.g) + 2.0
+    [std.f32.min(a.x, b.x) - by, std.f32.min(a.y, b.y) - by, std.f32.max(a.x, b.x) + by, std.f32.max(a.y, b.y) + by]
+}
+
+/// A circle that is not filled. `at` says where it is and how thick its line is.
+@derive(Copy)
+pub struct Ring { pub at: End, pub radius: f32 }
+
+pub fn Ring.room(r: Ring) -> [f32; 4] {
+    let by = r.radius + r.at.r + r.at.g + 2.0
+    [r.at.x - by, r.at.y - by, r.at.x + by, r.at.y + by]
+}
+
+pub struct Heat {
+    /// What a pixel knows, as one whole number: the heat times 256, and the row. So the largest number is
+    /// the hottest one, whatever its row is.
+    cells: Vec<f32> = []
+    stride: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    /// For each line, which columns may be warm: the first one, and the one after the last. That can be a few
+    /// beyond the edge, because eight are drawn at a time, and those have to be cleaned too.
+    from: Vec<u32> = []
+    to: Vec<u32> = []
+}
+
+/// Empties the canvas and gives it a new size. Only what was drawn on is cleaned.
+pub fn Heat.begin(mut h: Heat, w: u64, hi: u64) {
+    for y in 0..h.h {
+        let (a, b) = (h.from[y].to_u64(), h.to[y].to_u64())
+        if a < b {
+            let line = h.cells.items.slice_mut(y * h.stride + a, y * h.stride + b)
+            line.fill(0.0)
+        }
+    }
+    // eight pixels are drawn at a time, so there is some room at the end of each line
+    h.stride = (w + 15) / 8 * 8
+    h.w = w
+    h.h = hi
+    while h.cells.len() < h.stride * hi { h.cells.push(0.0) }
+    while h.from.len() < hi {
+        h.from.push(0)
+        h.to.push(0)
+    }
+    for y in 0..hi {
+        h.from[y] = std.u32.MAX
+        h.to[y] = 0
+    }
+}
+
+/// The columns of a line that may be warm: the first, and the one after the last. Equal if there are none.
+pub fn Heat.span(h: Heat, y: u64) -> (u64, u64) {
+    let (a, b) = (h.from[y].to_u64(), std.num.min(h.to[y].to_u64(), h.w))
+    if a < b { (a, b) } else { (0, 0) }
+}
+
+/// Lines from `from` to `to`, cut off at the edges of the canvas. The second is one after the last.
+fn cut(from: f32, to: f32, size: u64) -> (u64, u64) {
+    let a = std.f32.max(from.floor(), 0.0).to_u64()
+    let b = std.f32.max(to.ceil() + 1.0, 0.0).to_u64()
+    (a, std.num.min(b, size))
+}
+
+@inline(always)
+fn all(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+
+/// The column after the last one that is written when eight at a time are drawn.
+@inline(always)
+fn drawn_to(from: u64, to: u64) -> u32 { (from + (to - from + 7) / 8 * 8).to_u32() }
+
+/// Rounds down, except that what is less than a thousandth below a whole number counts as that number. Works
+/// for what is neither negative nor above four million, and stays in the vector unit.
+@inline(always)
+pub fn whole(v: simd<f32, 8>) -> simd<f32, 8> {
+    let big = all(12582912.0)
+    (v - all(0.4995) + big) - big
+}
+
+/// What eight pixels at the distance `d` from a stroke become.
+@inline(always)
+fn heated(d: simd<f32, 8>, r: simd<f32, 8>, a: simd<f32, 8>, g: simd<f32, 8>, p: simd<f32, 8>, hard: simd<f32, 8>) -> simd<f32, 8> {
+    let (zero, one, half) = (all(0.0), all(1.0), all(0.5))
+    let core = std.simd.f32x8.min(std.simd.f32x8.max((r + half - d) * hard, zero), one)
+    let edge = r * half
+    let k = std.simd.f32x8.max(one - std.simd.f32x8.max(d - edge, zero) / std.simd.f32x8.max(g + edge, all(0.001)), zero)
+    let v = std.simd.f32x8.max(core, k * k * all(PEAK))
+    let level = whole(std.simd.f32x8.min(a * v, one) * all((LEVELS - 1).to_f32()))
+    let row = whole(std.simd.f32x8.max(p - whole(p), zero) * all((ROWS - 1).to_f32()))
+    level * all(256.0) + row
+}
+
+const LANES: [f32; 8] = [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5]
+
+/// Draws a stroke. Everything about it changes evenly from one end to the other.
+pub fn Heat.stroke(mut h: Heat, s: Stroke) {
+    let (a, b) = (s.from, s.to)
+    if std.f32.max(a.a, b.a) <= 0.0 { return }
+    let reach = std.f32.max(a.r, b.r) + std.f32.max(a.g, b.g) + 0.5
+    if !(reach > 0.0) { return }
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let len2 = dx * dx + dy * dy
+    let inv = if len2 > 0.000001 { 1.0 / len2 } else { 0.0 }
+    // from the middle to the straight sides of the shape around the stroke
+    let side = if len2 > 0.000001 { reach / len2.sqrt() } else { 0.0 }
+    let (nx, ny) = (-dy * side, dx * side)
+    let (vdx, vdy, vinv) = (all(dx), all(dy), all(inv))
+    let (r0, dr) = (all(a.r), all(b.r - a.r))
+    let (a0, da) = (all(a.a), all(b.a - a.a))
+    let (g0, dg) = (all(a.g), all(b.g - a.g))
+    let base = std.f32.min(a.p, b.p).floor()
+    let (p0, dp) = (all(a.p - base), all(b.p - a.p))
+    let lanes = std.simd.f32x8.from_array(LANES)
+    let (zero, one, hard) = (all(0.0), all(1.0), all(1.0 / std.f32.max(s.soft, 0.5)))
+    let (top, end) = cut(std.f32.min(a.y, b.y) - reach, std.f32.max(a.y, b.y) + reach, h.h)
+    for y in top..end {
+        let py = y.to_f32() + 0.5 - a.y
+        // which part of this line the shape covers: round at both ends, straight in between
+        let (lo, hi) = (std.f32.MAX, std.f32.MIN)
+        let q0 = reach * reach - py * py
+        if q0 > 0.0 {
+            let c = q0.sqrt()
+            lo = std.f32.min(lo, -c)
+            hi = std.f32.max(hi, c)
+        }
+        let e = py - dy
+        let q1 = reach * reach - e * e
+        if q1 > 0.0 {
+            let c = q1.sqrt()
+            lo = std.f32.min(lo, dx - c)
+            hi = std.f32.max(hi, dx + c)
+        }
+        if dy.abs() > 0.001 {
+            let t = (py - ny) / dy
+            if t >= 0.0 && t <= 1.0 {
+                lo = std.f32.min(lo, nx + dx * t)
+                hi = std.f32.max(hi, nx + dx * t)
+            }
+            let u = (py + ny) / dy
+            if u >= 0.0 && u <= 1.0 {
+                lo = std.f32.min(lo, dx * u - nx)
+                hi = std.f32.max(hi, dx * u - nx)
+            }
+        }
+        if lo > hi { continue }
+        let (from, to) = cut(a.x + lo - 0.5, a.x + hi - 0.5, h.w)
+        if from >= to { continue }
+        h.from[y] = std.num.min(h.from[y], from.to_u32())
+        h.to[y] = std.num.max(h.to[y], drawn_to(from, to))
+        let line = h.cells.items.slice_mut(y * h.stride, (y + 1) * h.stride)
+        let vpy = all(py)
+        let across = vpy * vdy
+        let x = from
+        while x < to {
+            let px = all(x.to_f32() - a.x) + lanes
+            let t = std.simd.f32x8.min(std.simd.f32x8.max((px * vdx + across) * vinv, zero), one)
+            let (qx, qy) = (px - vdx * t, vpy - vdy * t)
+            let d = std.simd.f32x8.sqrt(qx * qx + qy * qy)
+            let v = heated(d, r0 + dr * t, a0 + da * t, g0 + dg * t, p0 + dp * t, hard)
+            std.simd.f32x8.store_slice(std.simd.f32x8.max(std.simd.f32x8.load_slice(line, x), v), mut line, x)
+            x += 8
+        }
+    }
+}
+
+/// Draws a ring.
+pub fn Heat.ring(mut h: Heat, ring: Ring) {
+    let c = ring.at
+    let reach = c.r + c.g + 0.5
+    if c.a <= 0.0 || !(reach > 0.0) || ring.radius < 0.0 { return }
+    let (outer, inner) = (ring.radius + reach, ring.radius - reach)
+    let (vr, va, vg, vp, big) = (all(c.r), all(c.a), all(c.g), all(c.p - c.p.floor()), all(ring.radius))
+    let lanes = std.simd.f32x8.from_array(LANES)
+    let (top, end) = cut(c.y - outer, c.y + outer, h.h)
+    for y in top..end {
+        let py = y.to_f32() + 0.5 - c.y
+        let q = outer * outer - py * py
+        if q <= 0.0 { continue }
+        let far = q.sqrt()
+        // nothing happens in the middle
+        let near = if inner > 0.0 && inner > py.abs() { (inner * inner - py * py).sqrt() } else { 0.0 }
+        for part in [(-far, -near), (near, far)] {
+            let (from, to) = cut(c.x + part.0 - 0.5, c.x + part.1 - 0.5, h.w)
+            if from >= to { continue }
+            h.from[y] = std.num.min(h.from[y], from.to_u32())
+            h.to[y] = std.num.max(h.to[y], drawn_to(from, to))
+            let line = h.cells.items.slice_mut(y * h.stride, (y + 1) * h.stride)
+            let vpy = all(py)
+            let x = from
+            while x < to {
+                let px = all(x.to_f32() - c.x) + lanes
+                let d = std.simd.f32x8.abs(std.simd.f32x8.sqrt(px * px + vpy * vpy) - big)
+                let v = heated(d, vr, va, vg, vp, all(1.0))
+                std.simd.f32x8.store_slice(std.simd.f32x8.max(std.simd.f32x8.load_slice(line, x), v), mut line, x)
+                x += 8
+            }
+        }
+    }
+}
+
+/// How hot a pixel is, from 0 to 1.
+pub fn Heat.at(h: Heat, x: u64, y: u64) -> f32 { (h.cells[y * h.stride + x].to_u32() >> 8).to_f32() / (LEVELS - 1).to_f32() }
+
+/// Writes the colours of the warm part of a line. `out` begins at the first column that `span` names.
+pub fn Heat.colour(h: Heat, y: u64, palette: [u32], mut out: [u32]) {
+    let (a, b) = h.span(y)
+    let line = h.cells.view_of()[y * h.stride + a..y * h.stride + b]
+    let rows = palette.len() / LEVELS
+    if rows == 1 {
+        for i in 0..line.len() { out[i] = palette[(line[i].to_u32() >> 8).to_u64()] }
+    } else {
+        for i in 0..line.len() {
+            let c = line[i].to_u32()
+            out[i] = palette[((c & 255) * LEVELS.to_u32() + (c >> 8)).to_u64()]
+        }
+    }
+}

@@ -1,0 +1,59 @@
+/// Pictures to look at. They go to the folder GLOWTRAIL_PICTURES names, if it names one.
+namespace look_tests
+
+fn save(name: str, c: paint_tests.Canvas, back: u32) needs { std.sys.Host } {
+    let folder = std.sys.Env.var("GLOWTRAIL_PICTURES") ?? ""
+    if folder != "" { std.sys.Fs.write("$folder/$name.bmp", c.bmp(back)) catch { _ => {} } }
+}
+
+fn film(p: draw.Params, seconds: f64, click: f64) -> draw.Trail {
+    let t = draw.Trail {}
+    let dt: f64 = 1.0 / 180.0
+    let n = (seconds / dt).to_u64()
+    for i in 0..n {
+        let now = i.to_f64() * dt
+        t.step(now, dt.to_f32(), .Some(paint_tests.hand(now, 1200.0, 700.0)), (now - click).abs() < dt * 0.5, p)
+    }
+    t
+}
+
+fn show(name: str, p: draw.Params, palette: [u32], back: u32) needs { std.sys.Host } {
+    let c = paint_tests.Canvas.new(1200, 700)
+    let t = film(p, 2.3, 2.15)
+    c.show(t, palette)
+    save(name, c, back)
+    std.sys.Stdio.eprintln("$name: ${t.strokes.len()} strokes, ${t.rings.len()} rings")
+    assert(t.strokes.len() > 10)
+}
+
+test "pictures" {
+    provide { std.sys.Host } {
+        let p = draw.Params {}
+        show("synthwave", p, draw.plain(draw.look(0x5B2BFF, 0xFF3CAC, 0xFFE3F4), false), 0x202020)
+        let long = draw.Params { width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6 }
+        show("theirs", draw.Params { row: 0.8, ..long }, draw.all_colours(true), 0x303030)
+        show("rainbow", draw.Params { kind: .Rainbow, ..long }, draw.all_colours(false), 0x101010)
+        show("blood_dark", p.bloody(), draw.blood(), 0x2A2A2E)
+        show("blood_white", long.bloody(), draw.blood(), 0xF4F4F4)
+    }
+}
+
+/// The icon in the notification area, eight times as large: on, off, and for every colour.
+test "icons" {
+    provide { std.sys.Host } {
+        let c = paint_tests.Canvas.new(app.PRESETS * 32, 64)
+        for i in 0..app.PRESETS { for off in 0u64..2 {
+            let px = app.picture(24, app.Settings { preset: i, enabled: off == 0, ..app.Settings {} })
+            assert(px[12 * 24 + 12] >> 24 > 200)
+            for y in 0u64..24 { for x in 0u64..24 {
+                // the canvas has its colours multiplied with how much they cover
+                let p = px[y * 24 + x]
+                let a = p >> 24
+                let v = a << 24
+                for k in [0u32, 8, 16] { v = v | ((((p >> k) & 255) * a / 255) << k) }
+                c.px[(off * 32 + 4 + y) * c.w + i * 32 + 4 + x] = v
+            } }
+        } }
+        save("icons", c, 0x202020)
+    }
+}

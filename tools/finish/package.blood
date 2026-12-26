@@ -1,0 +1,8 @@
+Package {
+    name: "finish"
+    version: "2.0.0"
+    entry: "finish.main"
+    ffi: Ffi {
+        symbols: ["BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW", "GetLastError"]
+    }
+}

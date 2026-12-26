@@ -1,0 +1,417 @@
+/// Follows the mouse, and says which strokes its trail is made of at the moment.
+namespace draw
+
+/// What the trail looks like, in pixels of the screen the mouse is on.
+@derive(Copy)
+pub struct Params {
+    pub width: f32 = 7.0
+    pub length: f32 = 420.0
+    pub glow: f32 = 18.0
+    /// Seconds.
+    pub fade: f32 = 0.45
+    pub taper: f32 = 0.85
+    pub follow: f32 = 0.75
+    pub sparks: bool = true
+    pub clicks: bool = true
+    /// How much larger everything is than on a usual screen.
+    pub scale: f32 = 1.0
+    pub kind: Kind = .Glow
+    /// The row of the palette everything is in, unless the colour changes along the trail.
+    pub row: f32 = 0.0
+}
+
+@derive(Copy, std.Eq, Show)
+pub enum Kind {
+    Glow
+    /// The colour changes along the way, and stays where it was drawn.
+    Rainbow
+    Blood
+}
+
+/// Where the mouse was. `run` counts the way in rainbows.
+@derive(Copy)
+struct Sample { x: f32, y: f32, t: f64, run: f32 }
+
+/// Something small that flies off.
+@derive(Copy)
+struct Spark { x: f32, y: f32, vx: f32, vy: f32, left: f32, life: f32, size: f32, p: f32 }
+
+@derive(Copy)
+struct Ripple { x: f32, y: f32, age: f32, p: f32 }
+
+/// Blood that runs down from the trail.
+@derive(Copy)
+struct Drip { x: f32, y: f32, age: f32, life: f32, long: f32, r: f32, fell: bool, run: f32 }
+
+const MOST_SPARKS: u64 = 160
+const MOST_DRIPS: u64 = 96
+const MOST_RIPPLES: u64 = 8
+
+/// How long a ripple lasts, in seconds, and how far it gets.
+const RIPPLE_LIFE: f32 = 0.45
+const RIPPLE_SIZE: f32 = 34.0
+
+/// This many pixels are once through the rainbow.
+const RAINBOW: f32 = 700.0
+
+pub struct Trail {
+    samples: Vec<Sample> = []
+    /// Everything before this one is forgotten.
+    first: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    there: bool = false
+    run: f32 = 0.0
+    /// The trail in small steps, and then with as few of them as it takes.
+    fine: Vec<End> = []
+    line: Vec<End> = []
+    sparks: Vec<Spark> = []
+    ripples: Vec<Ripple> = []
+    drips: Vec<Drip> = []
+    spark_debt: f32 = 0.0
+    drip_debt: f32 = 0.0
+    /// The heart of the blood trail: how upset it is, and where it is between two beats.
+    pub rage: f32 = 0.0
+    beat: f32 = 0.0
+    dice: u32 = 0x9E3779B9
+    /// Doesn't join short strokes to long ones. For checks.
+    pub every_step: bool = false
+    /// What there is to draw now.
+    pub strokes: Vec<Stroke> = []
+    pub rings: Vec<Ring> = []
+}
+
+pub fn Trail.clear(mut t: Trail) {
+    t.samples.clear()
+    t.first = 0
+    t.there = false
+    t.sparks.clear()
+    t.ripples.clear()
+    t.drips.clear()
+    t.strokes.clear()
+    t.rings.clear()
+    t.spark_debt = 0.0
+    t.drip_debt = 0.0
+    t.rage = 0.0
+}
+
+pub fn Trail.is_idle(t: Trail) -> bool { t.strokes.is_empty() && t.rings.is_empty() }
+
+/// From 0 up to 1.
+fn Trail.roll(mut t: Trail) -> f32 {
+    let x = t.dice
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    t.dice = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+/// Goes on to the time `now`, `dt` seconds after the last call. `mouse` is where the mouse is, or none while
+/// Windows doesn't show it, and `clicked` says whether a button was pressed.
+pub fn Trail.step(mut t: Trail, now: f64, dt: f32, mouse: Option<(f32, f32)>, clicked: bool, p: Params) {
+    let was_there = t.there
+    let (ox, oy) = (t.x, t.y)
+    let was_empty = t.first == t.samples.len()
+    if mouse is .Some(m) {
+        if !was_there {
+            t.x = m.0
+            t.y = m.1
+            t.there = true
+        } else {
+            // the same at every refresh rate
+            let k = if p.follow >= 0.999 { 1.0 } else { 1.0 - std.f32.pow(1.0 - p.follow, dt * 120.0) }
+            t.x += (m.0 - t.x) * k
+            t.y += (m.1 - t.y) * k
+        }
+        let least = 1.5 * p.scale
+        let (fx, fy) = if was_empty { (ox, oy) } else {
+            let s = t.samples[t.samples.len() - 1]
+            (s.x, s.y)
+        }
+        let (mx, my) = (t.x - fx, t.y - fy)
+        let far = mx * mx + my * my
+        if was_there && far >= least * least {
+            if was_empty {
+                // begins where the mouse has been resting
+                let turns = t.run.floor()
+                t.run -= turns
+                for d in mut t.drips { d.run -= turns }
+                let run = t.run
+                t.samples.push(Sample { x: ox, y: oy, t: now, run })
+            }
+            t.run += far.sqrt() / (RAINBOW * p.scale)
+            let s = Sample { x: t.x, y: t.y, t: now, run: t.run }
+            t.samples.push(s)
+        }
+        if clicked && p.clicks { t.click(m, p) }
+    }
+    t.forget(now, p)
+    let (dx, dy) = (t.x - ox, t.y - oy)
+    let moved = was_there && mouse is .Some(_) && dt > 0.0
+    let speed = if moved { (dx * dx + dy * dy).sqrt() / dt } else { 0.0 }
+    t.throw_sparks(dt, speed, (ox, oy), (dx, dy), p)
+    t.move_sparks(dt, p)
+    for r in mut t.ripples { r.age += dt }
+    t.ripples.retain { r => r.age < RIPPLE_LIFE }
+    if p.kind == .Blood { t.bleed(dt, speed, p) } else { t.drips.clear() }
+
+    t.strokes.clear()
+    t.rings.clear()
+    t.follow_line(now, p)
+    // the newest first: it is the hottest
+    if p.kind == .Blood { t.paint_blood(p) } else { t.paint_glow(p) }
+}
+
+/// Drops what is older than the trail lasts, and what is further away than it is long.
+fn Trail.forget(mut t: Trail, now: f64, p: Params) {
+    let n = t.samples.len()
+    let oldest = now - p.fade.to_f64()
+    while t.first < n && t.samples[t.first].t < oldest { t.first += 1 }
+    let sum: f32 = 0.0
+    let (x, y) = (t.x, t.y)
+    let i = n
+    while i > t.first {
+        i -= 1
+        let s = t.samples[i]
+        sum += ((s.x - x) * (s.x - x) + (s.y - y) * (s.y - y)).sqrt()
+        x = s.x
+        y = s.y
+        // one more than fits, so that the end can fade out
+        if sum > p.length {
+            t.first = i
+            break
+        }
+    }
+    if t.first == n {
+        t.samples.clear()
+        t.first = 0
+    } else if t.first >= 1024 {
+        // moves what is left to the front, once in a while
+        let left = n - t.first
+        for k in 0..left { t.samples[k] = t.samples[t.first + k] }
+        t.samples.truncate(left)
+        t.first = 0
+    }
+}
+
+fn Trail.click(mut t: Trail, m: (f32, f32), p: Params) {
+    let run = t.place(p)
+    if p.kind != .Blood {
+        // every click gets its ring. When there are too many, the oldest makes room: it is almost gone anyway
+        if t.ripples.len() >= MOST_RIPPLES {
+            let oldest: f32 = 0.0
+            for r in t.ripples { oldest = std.f32.max(oldest, r.age) }
+            t.ripples.retain { r => r.age < oldest }
+        }
+        t.ripples.push(Ripple { x: m.0, y: m.1, age: 0.0, p: run })
+        return
+    }
+    // a splash in all directions, a bit more of it upwards
+    let n = 14 + (t.roll() * 10.0).to_u64()
+    for _ in 0..n {
+        let turn = t.roll() * std.f32.TAU
+        let fast = (80.0 + t.roll() * t.roll() * 520.0) * p.scale
+        let life = 0.45 + t.roll() * 0.55
+        let size = (0.9 + t.roll() * t.roll() * 3.4) * p.scale
+        t.add_spark(Spark { x: m.0, y: m.1, vx: turn.cos() * fast, vy: turn.sin() * fast - 90.0 * p.scale, left: life, life, size, p: 0.0 })
+    }
+    t.rage = std.f32.min(t.rage + 0.12, 1.0)
+}
+
+/// The row of the palette for something that starts at the mouse.
+fn Trail.place(t: Trail, p: Params) -> f32 { if p.kind == .Rainbow { t.run } else { p.row } }
+
+fn Trail.add_spark(mut t: Trail, s: Spark) { if t.sparks.len() < MOST_SPARKS { t.sparks.push(s) } }
+
+/// Fast movements throw off sparks, or drops.
+fn Trail.throw_sparks(mut t: Trail, dt: f32, speed: f32, from: (f32, f32), way: (f32, f32), p: Params) {
+    if !p.sparks { return }
+    let least = 900.0 * p.scale
+    if speed <= least {
+        t.spark_debt = 0.0
+        return
+    }
+    let wet = p.kind == .Blood
+    t.spark_debt += (speed - least) * dt * 0.012 / p.scale
+    let far = speed * dt
+    let (ux, uy) = (way.0 / far, way.1 / far)
+    while t.spark_debt >= 1.0 && t.sparks.len() < MOST_SPARKS {
+        t.spark_debt -= 1.0
+        let side: f32 = if t.roll() < 0.5 { -1.0 } else { 1.0 }
+        let spread = (60.0 + t.roll() * 160.0) * p.scale * side
+        // sparks stay behind, drops fly on
+        let along = if wet { speed * (0.10 + t.roll() * 0.25) } else { -speed * (0.05 + t.roll() * 0.12) }
+        let at = t.roll()
+        let life = if wet { 0.4 + t.roll() * 0.6 } else { 0.22 + t.roll() * 0.35 }
+        let size = if wet { (0.8 + t.roll() * t.roll() * 2.6) * p.scale } else { (0.9 + t.roll() * 1.1) * p.scale }
+        let run = t.place(p)
+        t.add_spark(Spark { x: from.0 + way.0 * at, y: from.1 + way.1 * at, vx: ux * along - uy * spread, vy: uy * along + ux * spread, left: life, life, size, p: run })
+    }
+    t.spark_debt = std.f32.min(t.spark_debt, 4.0)
+}
+
+/// How fast blood falls, in pixels per second, every second.
+const GRAVITY: f32 = 1500.0
+
+fn Trail.move_sparks(mut t: Trail, dt: f32, p: Params) {
+    if t.sparks.is_empty() { return }
+    let wet = p.kind == .Blood
+    let drag = std.f32.exp(if wet { -1.2 * dt } else { -5.0 * dt })
+    let pull = if wet { GRAVITY * p.scale * dt } else { 0.0 }
+    for s in mut t.sparks {
+        s.left -= dt
+        s.vx *= drag
+        s.vy = s.vy * drag + pull
+        s.x += s.vx * dt
+        s.y += s.vy * dt
+    }
+    t.sparks.retain { s => s.left > 0.0 }
+}
+
+/// Turns the samples into `line`: smooth, thinner and weaker towards its end, and with few points.
+fn Trail.follow_line(mut t: Trail, now: f64, p: Params) {
+    t.fine.clear()
+    t.line.clear()
+    let n = t.samples.len()
+    if t.first == n { return }
+    let last = t.samples[n - 1]
+    // the trail goes all the way to the mouse, also when that has moved too little for a sample
+    if (last.x - t.x).abs() + (last.y - t.y).abs() > 0.01 {
+        let head = Sample { x: t.x, y: t.y, t: now, run: t.run }
+        t.samples.push(head)
+        t.curve(now, p)
+        t.samples.truncate(n)
+    } else { t.curve(now, p) }
+}
+
+/// The value at `t` on a smooth curve through `b` and `c`.
+fn between(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let t2 = t * t
+    0.5 * (2.0 * b + (c - a) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (3.0 * b - a - 3.0 * c + d) * t2 * t)
+}
+
+fn Trail.curve(mut t: Trail, now: f64, p: Params) {
+    let (lo, n) = (t.first, t.samples.len())
+    if n - lo < 2 { return }
+    let step = 3.0 * p.scale
+    for i in lo..n - 1 {
+        let a = t.samples[if i > lo { i - 1 } else { i }]
+        let b = t.samples[i]
+        let c = t.samples[i + 1]
+        let d = t.samples[std.num.min(i + 2, n - 1)]
+        let far = ((c.x - b.x) * (c.x - b.x) + (c.y - b.y) * (c.y - b.y)).sqrt()
+        let steps = std.num.clamp((far / step).ceil().to_u64(), 1, 24)
+        for k in 0..steps {
+            let u = k.to_f32() / steps.to_f32()
+            // the strength is the age for now
+            let age = (now - (b.t + (c.t - b.t) * u.to_f64())).to_f32()
+            t.fine.push(End { x: between(a.x, b.x, c.x, d.x, u), y: between(a.y, b.y, c.y, d.y, u), a: age, p: b.run + (c.run - b.run) * u })
+        }
+    }
+    let end = t.samples[n - 1]
+    t.fine.push(End { x: end.x, y: end.y, a: (now - end.t).to_f32(), p: end.run })
+
+    // back from the mouse: weaker with age, thinner and weaker with distance
+    let m = t.fine.len()
+    let base = p.width * 0.5
+    let sum: f32 = 0.0
+    let seen: u64 = 0
+    let j = m
+    while j > 0 {
+        j -= 1
+        let v = t.fine[j]
+        let run = v.p
+        if j + 1 < m {
+            let w = t.fine[j + 1]
+            sum += ((w.x - v.x) * (w.x - v.x) + (w.y - v.y) * (w.y - v.y)).sqrt()
+        }
+        let u = std.f32.min(sum / std.f32.max(p.length, 1.0), 1.0)
+        if p.kind == .Blood {
+            // does not get weaker, it dries and dries up
+            let old = std.f32.clamp(v.a / p.fade, 0.0, 1.0)
+            let left = 1.0 - smooth((old - 0.45) / 0.55)
+            let thick = left * smooth((1.0 - u) * 3.0)
+            v.p = std.f32.min(old * 1.1, 0.99)
+            v.r = std.f32.max(base * thick * (1.0 + 0.45 * wobble(run * RAINBOW / 17.0)), 0.3)
+            v.a = WET * smooth(thick * 3.5)
+            v.g = 2.2 * p.scale * thick
+        } else {
+            let life = 1.0 - smooth(v.a / p.fade)
+            v.a = life * smooth((1.0 - u) * 3.0)
+            v.r = base * (1.0 - p.taper * u) * (0.45 + 0.55 * life)
+            v.g = p.glow * (0.35 + 0.65 * v.a)
+            if p.kind != .Rainbow { v.p = p.row }
+        }
+        t.fine[j] = v
+        // nothing that can be seen lies further back, except the point it ends in
+        if v.a > 0.004 { seen = j }
+    }
+    if t.fine[seen].a <= 0.004 {
+        t.fine.clear()
+        return
+    }
+    t.join(if seen > 0 { seen - 1 } else { 0 }, p)
+}
+
+/// Uneven, but always the same at the same place. From -1 to 1.
+fn wobble(x: f32) -> f32 { (x * 1.7).sin() * 0.55 + (x * 0.61 + 1.3).sin() * 0.45 }
+
+/// Joins the steps from `from` on to longer strokes, as long as nobody can see the difference. This is what
+/// makes long trails cheap: every stroke has to draw all of its glow, however short it is.
+fn Trail.join(mut t: Trail, from: u64, p: Params) {
+    let m = t.fine.len()
+    let most = std.f32.max(p.glow + p.width, 24.0 * p.scale)
+    t.line.push(t.fine[from])
+    let i = from
+    while i + 1 < m {
+        let k = i + 1
+        while !t.every_step && k + 1 < m && fits(t.fine, i, k + 1, most) { k += 1 }
+        t.line.push(t.fine[k])
+        i = k
+    }
+}
+
+/// Whether one stroke from point `i` to `k` looks like all the steps in between.
+fn fits(v: [End], i: u64, k: u64, most: f32) -> bool {
+    let (a, b) = (v[i], v[k])
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let len2 = dx * dx + dy * dy
+    if len2 > most * most { return false }
+    let inv = if len2 > 0.000001 { 1.0 / len2 } else { 0.0 }
+    for j in i + 1..k {
+        let c = v[j]
+        let (px, py) = (c.x - a.x, c.y - a.y)
+        let u = std.f32.clamp((px * dx + py * dy) * inv, 0.0, 1.0)
+        let (qx, qy) = (px - dx * u, py - dy * u)
+        if qx * qx + qy * qy > 0.0064 { return false }
+        if (a.a + (b.a - a.a) * u - c.a).abs() > 0.01 || (a.r + (b.r - a.r) * u - c.r).abs() > 0.08 { return false }
+        if (a.g + (b.g - a.g) * u - c.g).abs() > 0.3 || (a.p + (b.p - a.p) * u - c.p).abs() > 0.003 { return false }
+    }
+    true
+}
+
+fn Trail.paint_glow(mut t: Trail, p: Params) {
+    let i = t.line.len()
+    while i > 1 {
+        i -= 1
+        let s = Stroke { from: t.line[i - 1], to: t.line[i] }
+        t.strokes.push(s)
+    }
+    for s in t.sparks {
+        // the glow alone is weaker than a stroke, and a spark is all glow
+        let at = End { x: s.x, y: s.y, a: std.f32.clamp(s.left / s.life, 0.0, 1.0) / PEAK, g: s.size * 3.0, p: s.p }
+        t.strokes.push(Stroke { from: at, to: at })
+    }
+    for r in t.ripples {
+        let u = r.age / RIPPLE_LIFE
+        let out = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u)
+        let a = (1.0 - u) * (1.0 - u)
+        t.rings.push(Ring { at: End { x: r.x, y: r.y, r: 1.3 * p.scale * (1.0 - 0.5 * u), a, g: std.f32.min(p.glow, 12.0 * p.scale) * (0.4 + 0.6 * a), p: r.p }, radius: (4.0 + RIPPLE_SIZE * out) * p.scale })
+    }
+}
+
+/// What a trail with these settings needs for blood. Too thin, too short or too quick would not look like it.
+pub fn Params.bloody(p: Params) -> Params {
+    Params { width: std.f32.max(p.width, 9.0 * p.scale) * 1.15, length: std.f32.max(p.length, 1100.0 * p.scale), fade: std.f32.max(p.fade, 1.4), glow: 2.2 * p.scale, kind: .Blood, row: 0.0, ..p }
+}

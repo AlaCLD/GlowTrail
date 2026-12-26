@@ -1,0 +1,68 @@
+/// The window. It is made for real, but as good as invisible.
+namespace overlay_tests
+
+/// The largest difference between two colours, in one of their four parts.
+fn apart(a: u32, b: u32) -> u32 {
+    let most: u32 = 0
+    for k in [0u32, 8, 16, 24] {
+        let (x, y) = ((a >> k) & 255, (b >> k) & 255)
+        most = std.num.max(most, if x > y { x - y } else { y - x })
+    }
+    most
+}
+
+test "all tiles together are one picture, and nothing stays behind" {
+    provide { std.Unsafe } { provide { win.Win } {
+        let .Some(o) = app.Overlay.new(1) else { return assert(false) }
+        let palette = draw.all_colours(true)
+        // not a whole number of tiles, and not beginning at zero
+        let screen: [i32; 4] = [-700, 100, 1500, 900]
+        let (w, h) = (1500u64, 900u64)
+        o.shown = Vec.filled(w * h, 0)
+        let t = draw.Trail {}
+        let drawn: u64 = 0
+        for i in 0u64..400 {
+            let now = i.to_f64() / 90.0
+            let p = draw.Params { kind: if i / 100 % 2 == 0 { .Rainbow } else { .Blood }, length: 700.0, ..draw.Params {} }
+            // over the edges of the screen as well
+            let (x, y) = paint_tests.hand(now, 1900.0, 1200.0)
+            t.step(now, 0.0111, .Some((x - 900.0, y)), i % 60 == 0, p)
+            let any = o.paint(t, palette, screen)
+            if i % 100 == 99 { o.hide() }
+            if i % 13 != 0 { continue }
+            let whole = draw.Trail {}
+            for s in t.strokes { whole.strokes.push(draw.Stroke { from: at(s.from), to: at(s.to), soft: s.soft }) }
+            for r in t.rings { whole.rings.push(draw.Ring { at: at(r.at), radius: r.radius }) }
+            let c = paint_tests.Canvas.new(w, h)
+            c.show(whole, palette)
+            let seen = false
+            for k in 0..w * h {
+                if c.px[k] != 0 { seen = true }
+                // the same place has other numbers in a tile, which may round the other way
+                if apart(c.px[k], o.shown[k]) > 3 { std.test.fail_msg("picture $i, at ${k % w}, ${k / w}: ${c.px[k]} and ${o.shown[k]}") }
+            }
+            assert(seen == any)
+            if seen { drawn += 1 }
+        }
+        assert(drawn > 20)
+        o.close()
+    } }
+}
+
+fn at(e: draw.End) -> draw.End { draw.End { x: e.x + 700.0, y: e.y - 100.0, ..e } }
+
+test "no tile covers a monitor" {
+    // the smallest screen Windows still runs on
+    assert(app.TILE_W < 640 && app.TILE_H < 480)
+}
+
+test "what is outside of all monitors is not drawn" {
+    provide { std.Unsafe } { provide { win.Win } {
+        let .Some(o) = app.Overlay.new(1) else { return assert(false) }
+        let t = draw.Trail {}
+        for i in 0u64..20 { t.step(i.to_f64() * 0.005, 0.005, .Some((9000.0 + i.to_f32() * 20.0, 9000.0)), false, draw.Params {}) }
+        assert(!t.is_idle())
+        assert(!o.paint(t, draw.blood(), [0, 0, 1920, 1080]))
+        o.close()
+    } }
+}

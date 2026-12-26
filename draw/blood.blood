@@ -1,0 +1,106 @@
+/// Blood, in Blood. Nobody gets told about this one.
+///
+/// The trail is thick, uneven and wet. It drips, it dries, it splashes when a button is pressed, and it has
+/// a heart that beats faster the wilder the mouse moves.
+namespace draw
+
+/// Lets the trail drip, and its heart beat.
+fn Trail.bleed(mut t: Trail, dt: f32, speed: f32, p: Params) {
+    // gets upset quickly and calms down slowly
+    let upset = std.f32.clamp(speed / (3200.0 * p.scale), 0.0, 1.0)
+    let k = 1.0 - std.f32.exp(if upset > t.rage { -6.0 * dt } else { -0.7 * dt })
+    t.rage += (upset - t.rage) * k
+    // between 66 and 186 beats a minute
+    t.beat += dt * (1.1 + 2.0 * t.rage)
+    t.beat = t.beat - t.beat.floor()
+
+    t.drip_debt += speed * dt / ((75.0 - 30.0 * t.rage) * p.scale)
+    while t.drip_debt >= 1.0 {
+        t.drip_debt -= 1.0 + t.roll() * 0.8
+        if t.drips.len() < MOST_DRIPS && t.first < t.samples.len() {
+            let r = p.width * (0.20 + t.roll() * 0.22)
+            let long = (10.0 + t.roll() * t.roll() * 95.0) * p.scale
+            let life = p.fade * (0.85 + t.roll() * 0.5)
+            let d = Drip { x: t.x + (t.roll() - 0.5) * p.width * 0.5, y: t.y + p.width * 0.2, age: -t.roll() * 0.18, life, long, r, fell: false, run: t.run }
+            t.drips.push(d)
+        }
+    }
+    let falls: Vec<Spark> = []
+    for d in mut t.drips {
+        d.age += dt
+        // the heavy ones let go of a drop
+        if !d.fell && d.age > d.life * 0.55 && d.long > 38.0 * p.scale {
+            d.fell = true
+            falls.push(Spark { x: d.x, y: d.y + d.reach() + d.r, vx: 0.0, vy: 40.0 * p.scale, left: 0.7, life: 0.7, size: d.r * 0.95, p: 0.25 })
+        }
+    }
+    for s in falls { t.add_spark(s) }
+    t.drips.retain { d => d.age < d.life }
+}
+
+/// How far down it has run. It hangs for a moment, runs, and slows down.
+fn Drip.reach(d: Drip) -> f32 { if d.age <= 0.0 { 0.0 } else { d.long * smooth(d.age / (d.life * 0.75)) } }
+
+/// How much wider the trail is at this moment. A heart beats twice, and then it waits.
+pub fn Trail.pulse(t: Trail) -> f32 {
+    (bump(t.beat - 0.12, 0.055) + 0.6 * bump(t.beat - 0.34, 0.07)) * (0.10 + 0.16 * t.rage)
+}
+
+fn bump(x: f32, wide: f32) -> f32 { std.f32.exp(-(x / wide) * (x / wide)) }
+
+/// Light falls on it from the upper left: a soft stroke inside the one it belongs to.
+fn Trail.shine(mut t: Trail, s: Stroke) {
+    let r = std.f32.max(s.from.r, s.to.r)
+    // on something this small there is no room for it
+    if r < 1.2 { return }
+    t.strokes.push(Stroke { from: lit(s.from), to: lit(s.to), soft: r * 0.55 })
+}
+
+fn lit(e: End) -> End {
+    End { x: e.x - e.r * 0.27, y: e.y - e.r * 0.34, r: e.r * 0.55, g: 0.0, a: 1.14 * smooth((e.r - 0.8) / 1.6) * (1.0 - 0.6 * e.p), p: e.p }
+}
+
+fn Trail.paint_blood(mut t: Trail, p: Params) {
+    let more = 1.0 + t.pulse()
+    let i = t.line.len()
+    while i > 1 {
+        i -= 1
+        let (a, b) = (t.line[i - 1], t.line[i])
+        a.r *= more
+        b.r *= more
+        let s = Stroke { from: a, to: b }
+        t.strokes.push(s)
+        t.shine(s)
+    }
+    for n in 0..t.drips.len() {
+        let d = t.drips[n]
+        if d.age <= 0.0 { continue }
+        let old = d.age / d.life
+        // gets thin at the end, together with the trail above it
+        let back = (t.run - d.run) * RAINBOW * p.scale / p.length
+        let left = (1.0 - smooth((old - 0.6) / 0.4)) * smooth((1.0 - back) * 3.0)
+        if left <= 0.02 { continue }
+        let (r, dry) = (d.r * left, std.f32.min(old * 0.8, 0.99))
+        let down = d.reach()
+        let g = 1.8 * p.scale * left
+        let gone = -0.5 * (1.0 - left)
+        let top = End { x: d.x, y: d.y, r: r * 0.95 + gone, a: WET, g, p: dry }
+        let neck = End { x: d.x, y: d.y + down * 0.7, r: r * 0.55 + gone, a: WET, g, p: dry * 0.8 }
+        let end = End { x: d.x, y: d.y + down, r: r * 1.05 + gone, a: WET, g, p: dry * 0.6 }
+        t.strokes.push(Stroke { from: top, to: neck })
+        let drop = Stroke { from: neck, to: end }
+        t.strokes.push(drop)
+        t.shine(Stroke { from: end, to: end })
+    }
+    for n in 0..t.sparks.len() {
+        let s = t.sparks[n]
+        let left = smooth(s.left / s.life * 3.0)
+        let fast = (s.vx * s.vx + s.vy * s.vy).sqrt()
+        // a drop has a tail, the longer the faster it is
+        let tail = std.f32.min(0.018, 14.0 * p.scale / std.f32.max(fast, 1.0))
+        let to = End { x: s.x, y: s.y, r: s.size * left - 0.5 * (1.0 - left), a: WET, g: 1.4 * p.scale * left, p: s.p }
+        let from = End { x: s.x - s.vx * tail, y: s.y - s.vy * tail, r: to.r * 0.25, ..to }
+        t.strokes.push(Stroke { from, to })
+        t.shine(Stroke { from: to, to })
+    }
+}

@@ -1,0 +1,268 @@
+/// What the user has chosen. It is kept in `%APPDATA%\GlowTrail\settings.ini`, in lines with a name and a value,
+/// the same file the Rust version uses.
+namespace app
+
+@derive(Copy, std.Eq, Show)
+pub struct Settings {
+    pub enabled: bool = true
+    /// Which of `COLOURS`.
+    pub preset: u64 = 0
+    /// The thickness, in pixels of a usual screen, like all the sizes here.
+    pub width: f32 = 7.0
+    pub length: f32 = 420.0
+    pub glow: f32 = 18.0
+    /// Seconds.
+    pub fade: f32 = 0.45
+    /// 0 is as thick at the end as at the beginning, 1 ends in a point.
+    pub taper: f32 = 0.85
+    /// 1 sticks to the mouse, less lags behind smoothly.
+    pub follow: f32 = 0.75
+    pub sparks: bool = true
+    pub clicks: bool = true
+    pub high_contrast: bool = false
+    pub hide_fullscreen: bool = true
+    /// The user's own colours, from the outside in.
+    pub outer: u32 = 0x5B2BFF
+    pub mid: u32 = 0xFF3CAC
+    pub inner: u32 = 0xFFE3F4
+}
+
+pub struct Colour { pub key: str, pub label: str, pub outer: u32 = 0, pub mid: u32 = 0, pub inner: u32 = 0 }
+
+/// The colours there are, in the order of the menu.
+pub fn colours() -> Vec<Colour> {
+    [
+        Colour { key: "synthwave", label: "Synthwave", outer: 0x5B2BFF, mid: 0xFF3CAC, inner: 0xFFE3F4 }
+        Colour { key: "ice", label: "Ice", outer: 0x0A4CFF, mid: 0x00C8FF, inner: 0xD9FBFF }
+        Colour { key: "toxic", label: "Toxic", outer: 0x1F7A00, mid: 0x7DFF2E, inner: 0xF0FFD6 }
+        Colour { key: "ember", label: "Ember", outer: 0xB31B00, mid: 0xFF7A00, inner: 0xFFF1B8 }
+        Colour { key: "plasma", label: "Plasma", outer: 0x6A00FF, mid: 0xB44DFF, inner: 0xF3E6FF }
+        Colour { key: "sakura", label: "Sakura", outer: 0xC2185B, mid: 0xFF6FAE, inner: 0xFFE4F0 }
+        Colour { key: "gold", label: "Gold", outer: 0x8A5A00, mid: 0xFFC400, inner: 0xFFF8D6 }
+        Colour { key: "aqua", label: "Aqua", outer: 0x006D6D, mid: 0x00E0C6, inner: 0xDCFFF9 }
+        Colour { key: "crimson", label: "Crimson", outer: 0x5C0010, mid: 0xE0102F, inner: 0xFFD0D6 }
+        Colour { key: "spectrum", label: "Spectrum (cycling)" }
+        Colour { key: "rainbow", label: "Rainbow (along the trail)" }
+        Colour { key: "custom", label: "My own colors" }
+        Colour { key: "blood", label: "Blood Rage" }
+    ]
+}
+
+// Those that are more than three colours.
+pub const SPECTRUM: u64 = 9
+pub const RAINBOW: u64 = 10
+pub const CUSTOM: u64 = 11
+/// Not in the menu, unless it is on or somebody knows how to ask.
+pub const BLOOD: u64 = 12
+pub const PRESETS: u64 = 13
+
+/// The colours of a trail, for everything that has three of them.
+pub fn Settings.look(s: Settings) -> draw.Look {
+    if s.preset == CUSTOM { return draw.look(s.outer, s.mid, s.inner) }
+    let c = colours()
+    draw.look(c[s.preset].outer, c[s.preset].mid, c[s.preset].inner)
+}
+
+pub fn Settings.kind(s: Settings) -> draw.Kind { if s.preset == BLOOD { .Blood } else if s.preset == RAINBOW { .Rainbow } else { .Glow } }
+
+pub fn Settings.palette(s: Settings) -> Vec<u32> {
+    if s.preset == BLOOD { draw.blood() } else if s.preset == SPECTRUM || s.preset == RAINBOW { draw.all_colours(s.high_contrast) } else { draw.plain(s.look(), s.high_contrast) }
+}
+
+/// The same in pixels of a screen on which everything is `scale` times as large, at the time `now`.
+pub fn Settings.params(s: Settings, scale: f32, now: f64) -> draw.Params {
+    let turns = now * 0.07
+    let p = draw.Params {
+        width: s.width * scale
+        length: s.length * scale
+        glow: s.glow * scale
+        fade: s.fade
+        taper: s.taper
+        follow: s.follow
+        sparks: s.sparks
+        clicks: s.clicks
+        scale
+        kind: s.kind()
+        row: if s.preset == SPECTRUM { (turns - turns.floor()).to_f32() } else { 0.0 }
+    }
+    if p.kind == .Blood { p.bloody() } else { p }
+}
+
+fn fit(v: f32, lo: f32, hi: f32, or: f32) -> f32 { if v.is_finite() { std.f32.clamp(v, lo, hi) } else { or } }
+
+/// Everything within its limits.
+pub fn Settings.sane(s: Settings) -> Settings {
+    let d = Settings {}
+    Settings {
+        preset: if s.preset < PRESETS { s.preset } else { 0 }
+        width: fit(s.width, 1.0, 40.0, d.width)
+        length: fit(s.length, 20.0, 4000.0, d.length)
+        glow: fit(s.glow, 0.0, 80.0, d.glow)
+        fade: fit(s.fade, 0.05, 5.0, d.fade)
+        taper: fit(s.taper, 0.0, 1.0, d.taper)
+        follow: fit(s.follow, 0.05, 1.0, d.follow)
+        outer: s.outer & 0xFFFFFF
+        mid: s.mid & 0xFFFFFF
+        inner: s.inner & 0xFFFFFF
+        ..s
+    }
+}
+
+// ---- the file ----
+
+fn number(text: str, or: f32) -> f32 { (std.num.parse_f64(text) catch { _ => return or }).to_f32() }
+
+fn yes(text: str, or: bool) -> bool {
+    match text {
+        "1" | "true" | "yes" | "on" => true
+        "0" | "false" | "no" | "off" => false
+        _ => or
+    }
+}
+
+/// Three colours such as `5B2BFF, FF3CAC, FFE3F4`.
+fn three(text: str) -> Option<[u32; 3]> {
+    let out: [u32; 3] = [0; 3]
+    let parts = text.split(",")
+    if parts.len() != 3 { return .None }
+    for i in 0u64..3 {
+        let digits = parts[i].trim().replace("#", "")
+        if digits.len() != 6 { return .None }
+        for c in std.bytes.of_str(digits) {
+            let v: u32 = if c >= '0' && c <= '9' { (c - '0').to_u32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u32() + 10 } else { return .None }
+            out[i] = out[i] * 16 + v
+        }
+    }
+    .Some(out)
+}
+
+/// Reads the lines of a file on top of `base`. What makes no sense is left as it was, so a file that is only
+/// half written resets nothing.
+pub fn parse(text: str, base: Settings) -> Settings {
+    let s = base
+    for raw in text.lines() {
+        let line = std.text.ascii_lower_str(raw.trim())
+        if line == "" || line.starts_with(";") || line.starts_with("#") || line.starts_with("[") { continue }
+        let at = line.find("=") catch { _ => continue }
+        let key = line[0..at].trim().clone()
+        let value = line[at + 1..line.len()].trim().clone()
+        match key {
+            "enabled" => { s.enabled = yes(value, s.enabled) }
+            "preset" => {
+                let i: u64 = 0
+                for c in colours() {
+                    if c.key == value { s.preset = i }
+                    i += 1
+                }
+            }
+            "custom" => {
+                if three(value) is .Some(c) {
+                    s.outer = c[0]
+                    s.mid = c[1]
+                    s.inner = c[2]
+                }
+            }
+            "width" => { s.width = number(value, s.width) }
+            "length" => { s.length = number(value, s.length) }
+            "glow" => { s.glow = number(value, s.glow) }
+            "fade" => { s.fade = number(value, s.fade) }
+            "taper" => { s.taper = number(value, s.taper) }
+            "follow" => { s.follow = number(value, s.follow) }
+            "sparks" => { s.sparks = yes(value, s.sparks) }
+            "clicks" => { s.clicks = yes(value, s.clicks) }
+            "high_contrast" => { s.high_contrast = yes(value, s.high_contrast) }
+            "hide_fullscreen" => { s.hide_fullscreen = yes(value, s.hide_fullscreen) }
+            _ => {}
+        }
+    }
+    s.sane()
+}
+
+/// Without a zero nobody needs.
+fn short(v: f32) -> str {
+    let s = "$v"
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+fn hex(c: u32) -> str {
+    let digits: [u8] = "0123456789ABCDEF"
+    let s = ""
+    for i in 0u32..6 { s.push_scalar(digits[((c >> ((5 - i) * 4)) & 15).to_u64()].to_u32()) }
+    s
+}
+
+pub fn Settings.text(s: Settings) -> str {
+    let names: Vec<str> = []
+    let all = colours()
+    // the file doesn't give everything away either
+    for i in 0..BLOOD { names.push(all[i].key.clone()) }
+    let lines: Vec<str> = [
+        "; GlowTrail settings. Save this file and the change applies right away."
+        "[trail]"
+        "enabled = ${s.enabled}"
+        "; ${std.text.join(names, ", ")}"
+        "preset = ${all[s.preset].key}"
+        "; the colors of the preset called custom: outside, middle, inside"
+        "custom = ${hex(s.outer)}, ${hex(s.mid)}, ${hex(s.inner)}"
+        "; core thickness in pixels at 100% scaling (1-40)"
+        "width = ${short(s.width)}"
+        "; longest trail in pixels at 100% scaling (20-4000)"
+        "length = ${short(s.length)}"
+        "; glow radius in pixels at 100% scaling (0-80)"
+        "glow = ${short(s.glow)}"
+        "; seconds before the trail fades out (0.05-5)"
+        "fade = ${short(s.fade)}"
+        "; how much the tail thins out (0-1)"
+        "taper = ${short(s.taper)}"
+        "; how tightly the trail follows the cursor (0.05-1, 1 = no lag)"
+        "follow = ${short(s.follow)}"
+        "sparks = ${s.sparks}"
+        "; a ring where a mouse button was pressed"
+        "clicks = ${s.clicks}"
+        "; dark outline that stays visible on white pages"
+        "high_contrast = ${s.high_contrast}"
+        "; hide while a fullscreen game, video or presentation is in front"
+        "hide_fullscreen = ${s.hide_fullscreen}"
+        ""
+    ]
+    std.text.join(lines, "\r\n")
+}
+
+/// The folder for everything this program keeps. Checks and trials have one of their own.
+pub fn folder() -> str needs { win.Win } {
+    let own = win.variable("GLOWTRAIL_FOLDER")
+    if own != "" { own } else { "${win.variable("APPDATA")}\\GlowTrail" }
+}
+
+pub fn file() -> str needs { win.Win } { "${folder()}\\settings.ini" }
+
+pub fn Settings.load() -> Settings needs { win.Win } {
+    if win.read_text(file()) is .Some(text) { parse(text, Settings {}) } else { Settings {} }
+}
+
+pub fn Settings.save(s: Settings) -> bool needs { win.Win } {
+    win.make_folder(folder())
+    win.write_text(file(), s.text())
+}
+
+// ---- starting with Windows ----
+
+const HKCU: u64 = 0xFFFFFFFF80000001
+const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+fn own_command() -> str needs { win.Win } { "\"${win.own_path()}\"" }
+
+/// Whether Windows starts this program, and not another version of it from somewhere else.
+pub fn starts_with_windows() -> bool needs { win.Win } {
+    let b: Vec<u16> = Vec.filled(2048, 0)
+    let n: u32 = 4096
+    if win.Win.reg_text(HKCU, win.wide(RUN), win.wide("GlowTrail"), 2, 0, mut b, mut n) != 0 { return false }
+    std.text.ascii_lower_str(win.text_of(b)) == std.text.ascii_lower_str(own_command())
+}
+
+pub fn start_with_windows(on: bool) needs { win.Win } {
+    if on {
+        let data = win.wide(own_command())
+        let _ = win.Win.reg_set(HKCU, win.wide(RUN), win.wide("GlowTrail"), 1, data, (data.len() * 2).to_u32())
+    } else { let _ = win.Win.reg_drop(HKCU, win.wide(RUN), win.wide("GlowTrail")) }
+}

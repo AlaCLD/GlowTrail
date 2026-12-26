@@ -1,0 +1,403 @@
+/// The windows the trail is drawn in, and the thread that draws. They are small tiles that let every click
+/// through, and only those the trail lies on are there at the moment. Pictures are made in step with the screen, and when there is
+/// nothing to draw the thread sleeps until the mouse moves.
+namespace app
+
+/// What the two threads tell each other.
+pub struct Mail {
+    settings: Settings
+    /// Goes up with every change.
+    version: u64 = 1
+    quit: bool = false
+    /// The thread that draws, once it can be woken up.
+    thread: u32 = 0
+}
+
+/// How large a tile is. Windows has to look at every pixel of a window that changes, also at the empty ones, so
+/// small tiles that lie close to the trail are a lot less work than one window around all of it. And one that
+/// covers a whole monitor would be taken for a fullscreen program, which makes the taskbar step aside.
+///
+/// Measured on three monitors: half this size takes Windows longer, because there are so many more of them, and
+/// larger ones have more empty pixels.
+pub const TILE_W: u64 = 384
+pub const TILE_H: u64 = 270
+
+/// With more tiles than this in a picture the trail is all over the place, and every second picture will do.
+const MANY: u64 = 16
+
+/// A part of the screens with a window of its own, once there has been something to see on it.
+@derive(Copy)
+priv struct Tile {
+    window: u64 = 0
+    visible: bool = false
+    /// The part of its picture that isn't empty: left, top, and the ones after the last.
+    warm: [u32; 4] = [0; 4]
+}
+
+/// All tiles share one bitmap. What was on it last time stays there until something else is drawn over it, so
+/// every line knows which part of it isn't empty.
+pub struct Overlay {
+    /// Never seen. The mouse wakes the thread up through it.
+    window: u64
+    dc: u64
+    bitmap: u64
+    /// What the canvas of Windows held before.
+    old: u64
+    bits: u64
+    /// Where the questions to Windows are written down.
+    note: u64
+    from: Vec<u32> = Vec.filled(TILE_H, 0)
+    to: Vec<u32> = Vec.filled(TILE_H, 0)
+    line: Vec<u32> = Vec.filled(TILE_W, 0)
+    heat: draw.Heat = draw.Heat {}
+    /// All monitors together, and the tiles they are covered with, line by line.
+    screen: [i32; 4] = [0; 4]
+    columns: u64 = 0
+    tiles: Vec<Tile> = []
+    /// Which tiles have something on them in this picture, and how much room each stroke and each ring needs.
+    touched: Vec<bool> = []
+    rooms: Vec<[f32; 4]> = []
+    /// How many tiles the last picture took.
+    pub used: u64 = 0
+    visible: bool = false
+    /// Checks use the least there is, so that nobody sees them.
+    opacity: u8 = 255
+    /// For checks: what the screens show, if there is room for it.
+    pub shown: Vec<u32> = []
+}
+
+const LAYERED: u32 = 0x00080000
+const LETS_THROUGH: u32 = 0x00000020
+const TOPMOST: u32 = 0x00000008
+const NOT_IN_TASKBAR: u32 = 0x00000080
+const NO_FOCUS: u32 = 0x08000000
+
+fn new_window() -> u64 needs { win.Win } { win.window(class_name("GlowTrailOverlay"), LAYERED | LETS_THROUGH | TOPMOST | NOT_IN_TASKBAR | NO_FOCUS) }
+
+pub fn Overlay.new(opacity: u8) -> Option<Overlay> needs { win.Win } {
+    let window = new_window()
+    if window == 0 { return .None }
+    let dc = win.Win.dc_new(0)
+    // the first line on top, and four bytes for every pixel
+    let about: [u32; 11] = [40, TILE_W.to_u32(), (0 - TILE_H.to_i32()).to_u32(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0]
+    let bits: u64 = 0
+    let bitmap = win.Win.bitmap_new(dc, about, 0, mut bits, 0, 0)
+    let note = win.Win.alloc(win.Win.heap(), 8, 128)
+    if bitmap == 0 || bits == 0 || note == 0 { return .None }
+    let old = win.Win.dc_take(dc, bitmap)
+    .Some(Overlay { window, dc, bitmap, old, bits, note, opacity })
+}
+
+/// Checks run next to the real program, so they need names of their own.
+pub fn class_name(base: str) -> str needs { win.Win } { if win.variable("GLOWTRAIL_FOLDER") == "" { base.clone() } else { "${base}Trial" } }
+
+/// Covers the screens with tiles. They get their windows when they need them.
+fn Overlay.cover(mut o: Overlay, screen: [i32; 4]) needs { win.Win } {
+    if o.screen == screen { return }
+    o.drop_tiles()
+    o.screen = screen
+    o.columns = (std.num.max(screen[2], 0).to_u64() + TILE_W - 1) / TILE_W
+    let n = o.columns * ((std.num.max(screen[3], 0).to_u64() + TILE_H - 1) / TILE_H)
+    o.tiles = Vec.filled(n, Tile {})
+    o.touched = Vec.filled(n, false)
+}
+
+fn Overlay.drop_tiles(mut o: Overlay) needs { win.Win } {
+    for t in o.tiles { if t.window != 0 { let _ = win.Win.window_end(t.window) } }
+    o.tiles.clear()
+    o.visible = false
+}
+
+/// Notes which tiles something lies on.
+fn Overlay.touch(mut o: Overlay, room: [f32; 4]) {
+    o.rooms.push(room)
+    let (left, top) = (o.screen[0].to_f32(), o.screen[1].to_f32())
+    let (w, h) = (o.screen[2].to_f32(), o.screen[3].to_f32())
+    let (x0, y0, x1, y1) = (room[0] - left, room[1] - top, room[2] - left, room[3] - top)
+    // not on any screen, or nowhere at all
+    if !(x1 > 0.0 && y1 > 0.0 && x0 < w && y0 < h) { return }
+    let (c0, c1) = (std.f32.max(x0, 0.0).to_u64() / TILE_W, std.f32.min(x1, w - 1.0).to_u64() / TILE_W)
+    let (r0, r1) = (std.f32.max(y0, 0.0).to_u64() / TILE_H, std.f32.min(y1, h - 1.0).to_u64() / TILE_H)
+    for r in r0..=r1 { for c in c0..=c1 { o.touched[r * o.columns + c] = true } }
+}
+
+/// Draws the trail and shows it. `screen` is all monitors together: left, top, width and height. Says whether
+/// there is anything to see.
+pub fn Overlay.paint(mut o: Overlay, t: draw.Trail, palette: [u32], screen: [i32; 4]) -> bool needs { win.Win } {
+    o.cover(screen)
+    o.rooms.clear()
+    for x in mut o.touched { x = false }
+    for s in t.strokes { o.touch(s.room()) }
+    for r in t.rings { o.touch(r.room()) }
+    let any = false
+    o.used = 0
+    for i in 0..o.tiles.len() {
+        // one that was warm a moment ago has to be emptied
+        if !o.touched[i] && is_empty(o.tiles[i].warm) { continue }
+        o.used += 1
+        if o.paint_tile(i, t, palette) { any = true }
+    }
+    any
+}
+
+fn is_empty(b: [u32; 4]) -> bool { b[0] >= b[2] }
+
+fn Overlay.paint_tile(mut o: Overlay, i: u64, t: draw.Trail, palette: [u32]) -> bool needs { win.Win } {
+    let tile = o.tiles[i]
+    let x0 = o.screen[0] + (i % o.columns * TILE_W).to_i32()
+    let y0 = o.screen[1] + (i / o.columns * TILE_H).to_i32()
+    let (ox, oy, far_x, far_y) = (x0.to_f32(), y0.to_f32(), (x0 + TILE_W.to_i32()).to_f32(), (y0 + TILE_H.to_i32()).to_f32())
+    o.heat.begin(TILE_W, TILE_H)
+    let strokes = t.strokes.len()
+    for n in 0..o.rooms.len() {
+        let b = o.rooms[n]
+        if !(b[2] > ox && b[3] > oy && b[0] < far_x && b[1] < far_y) { continue }
+        if n < strokes {
+            let s = t.strokes[n]
+            o.heat.stroke(draw.Stroke { from: moved(s.from, ox, oy), to: moved(s.to, ox, oy), soft: s.soft })
+        } else {
+            let r = t.rings[n - strokes]
+            o.heat.ring(draw.Ring { at: moved(r.at, ox, oy), radius: r.radius })
+        }
+    }
+    // Windows may still be reading the last picture
+    let _ = win.Win.gdi_done()
+    let warm: [u32; 4] = [std.u32.MAX, std.u32.MAX, 0, 0]
+    for y in 0..TILE_H {
+        let (a, e) = o.heat.span(y)
+        let at = o.bits + y * TILE_W * 4
+        let (oa, oe) = (o.from[y].to_u64(), o.to[y].to_u64())
+        // what is left of the last picture and not under this one
+        if oa < oe {
+            if a >= e { let _ = win.Win.wipe(at + oa * 4, 0, (oe - oa) * 4) } else {
+                if oa < a { let _ = win.Win.wipe(at + oa * 4, 0, (std.num.min(oe, a) - oa) * 4) }
+                let right = std.num.max(oa, e)
+                if oe > right { let _ = win.Win.wipe(at + right * 4, 0, (oe - right) * 4) }
+            }
+        }
+        if a < e {
+            o.heat.colour(y, palette, mut o.line)
+            let _ = win.Win.put_longs_to(at + a * 4, o.line, (e - a) * 4)
+            warm = around(warm, [a.to_u32(), y.to_u32(), e.to_u32(), y.to_u32() + 1])
+        }
+        o.from[y] = a.to_u32()
+        o.to[y] = e.to_u32()
+    }
+    if is_empty(warm) { warm = [0; 4] }
+    let news = if is_empty(tile.warm) { warm } else if is_empty(warm) { tile.warm } else { around(warm, tile.warm) }
+    if is_empty(news) { return false }
+    let fresh = tile.window == 0
+    if fresh {
+        tile.window = new_window()
+        if tile.window == 0 { return false }
+    }
+    if !o.hand_over(tile.window, [x0, y0], news, fresh) {
+        if fresh { let _ = win.Win.window_end(tile.window) }
+        return false
+    }
+    if o.shown.len() > 0 { o.mirror(i, news) }
+    tile.warm = warm
+    if !tile.visible && !is_empty(warm) {
+        // without taking the focus, and in front of everything
+        let _ = win.Win.window_show(tile.window, 4)
+        let _ = win.Win.window_place(tile.window, win.NOTHING, 0, 0, 0, 0, 0x13)
+        tile.visible = true
+        o.visible = true
+    }
+    o.tiles[i] = tile
+    !is_empty(warm)
+}
+
+/// The smallest box around two boxes.
+fn around(a: [u32; 4], b: [u32; 4]) -> [u32; 4] { [std.num.min(a[0], b[0]), std.num.min(a[1], b[1]), std.num.max(a[2], b[2]), std.num.max(a[3], b[3])] }
+
+/// Gives Windows the part `news` of the bitmap for a window. The first time it gets all of it, and learns where
+/// the window is.
+fn Overlay.hand_over(o: Overlay, window: u64, at: [i32; 2], news: [u32; 4], fresh: bool) -> bool needs { win.Win } {
+    let n = o.note
+    // UPDATELAYEREDWINDOWINFO, and behind it what it points to: the place, the size, where the picture is on
+    // the bitmap, how to blend, and the part that is new
+    let about: [u64; 16] = [
+        80, 0, if fresh { n + 80 } else { 0 }, n + 88, o.dc, n + 96, 0, n + 104, 2, if fresh { 0 } else { n + 112 },
+        pair(at[0].to_u32(), at[1].to_u32()), pair(TILE_W.to_u32(), TILE_H.to_u32()), 0, (o.opacity.to_u64() << 16) | (1 << 24),
+        pair(news[0], news[1]), pair(news[2], news[3])
+    ]
+    let _ = win.Win.put_quads(n, about, 128)
+    win.Win.window_paint(window, n) != 0
+}
+
+fn pair(a: u32, b: u32) -> u64 { a.to_u64() | (b.to_u64() << 32) }
+
+/// Does to `shown` what Windows does to the screen.
+fn Overlay.mirror(mut o: Overlay, i: u64, news: [u32; 4]) needs { win.Win } {
+    let (w, h) = (o.screen[2].to_u64(), o.screen[3].to_u64())
+    let (left, top) = (i % o.columns * TILE_W, i / o.columns * TILE_H)
+    let from = left + news[0].to_u64()
+    let to = std.num.min(left + news[2].to_u64(), w)
+    if from >= to { return }
+    for y in news[1].to_u64()..news[3].to_u64() {
+        if top + y >= h { break }
+        let line = (top + y) * w
+        let _ = win.Win.get_longs(mut o.shown.items.slice_mut(line + from, line + to), o.bits + (y * TILE_W + from - left) * 4, (to - from) * 4)
+    }
+}
+
+fn moved(e: draw.End, x: f32, y: f32) -> draw.End { draw.End { x: e.x - x, y: e.y - y, ..e } }
+
+pub fn Overlay.hide(mut o: Overlay) needs { win.Win } {
+    if !o.visible { return }
+    for i in 0..o.tiles.len() {
+        let tile = o.tiles[i]
+        if !tile.visible { continue }
+        let _ = win.Win.window_show(tile.window, 0)
+        tile.visible = false
+        o.tiles[i] = tile
+    }
+    o.visible = false
+}
+
+pub fn Overlay.close(move o: Overlay) needs { win.Win } {
+    o.drop_tiles()
+    let _ = win.Win.dc_take(o.dc, o.old)
+    let _ = win.Win.drawn_end(o.bitmap)
+    let _ = win.Win.dc_end(o.dc)
+    let _ = win.Win.free(win.Win.heap(), 0, o.note)
+    let _ = win.Win.window_end(o.window)
+}
+
+/// All monitors together: left, top, width and height.
+pub fn all_screens() -> [i32; 4] needs { win.Win } { [win.Win.metric(76), win.Win.metric(77), win.Win.metric(78), win.Win.metric(79)] }
+
+/// Where the mouse is. None while Windows doesn't show it.
+fn mouse() -> Option<[i32; 2]> needs { win.Win } {
+    let info: [u32; 6] = [24, 0, 0, 0, 0, 0]
+    if win.Win.mouse_info(mut info) == 0 || info[1] & 1 == 0 { return .None }
+    .Some([info[4].to_i32(), info[5].to_i32()])
+}
+
+/// Notices when a button goes down.
+@derive(Copy)
+priv struct Buttons { down: [bool; 3] = [false; 3] }
+
+fn Buttons.pressed(mut b: Buttons) -> bool needs { win.Win } {
+    let any = false
+    let i: u64 = 0
+    // left, right and middle
+    for k in [1i32, 2, 4] {
+        let state = win.Win.key_now(k)
+        // either it is down now, or it has been since the last time
+        if !b.down[i] && (state < 0 || state & 1 != 0) { any = true }
+        b.down[i] = state < 0
+        i += 1
+    }
+    any
+}
+
+/// Windows wakes the thread up when the mouse moves, however rarely it looks by itself.
+priv fn listen(window: u64, mut on: bool, want: bool) needs { win.Win } {
+    if on == want { return }
+    // the mouse, also when another window has the focus, or no longer
+    let what: [u64; 2] = if want { [1 | (2 << 16) | (0x100 << 32), window] } else { [1 | (2 << 16) | (1 << 32), 0] }
+    if win.Win.raw_input(what, 1, 16) != 0 { on = want }
+}
+
+fn sleep_until_something(ms: u32) needs { win.Win } { let _ = win.Win.message_wait(0, [0], ms, 0x04FF, 4) }
+
+/// A game, a video or a presentation has the whole screen, or nobody is signed in.
+fn is_covered() -> bool needs { win.Win } {
+    let state: i32 = 0
+    win.Win.busy(mut state) >= 0 && state >= 1 && state <= 4
+}
+
+/// The thread that draws, from beginning to end.
+pub fn draw_until_the_end(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, opacity: u8) needs { win.Win } {
+    let msg: [u64; 6] = [0; 6]
+    // a thread has messages of its own only after it has asked for some
+    let _ = win.next(mut msg)
+    let me = win.Win.own_thread()
+    mail.with_mutex({ mut m => m.thread = me })
+    let .Some(o) = Overlay.new(opacity) else { return }
+    let timer = win.Win.timer_new(0, 0, 2, 0x1F0003)
+    let trail = draw.Trail {}
+    let settings = Settings {}
+    let version: u64 = 0
+    let palette: Vec<u32> = []
+    let listening = false
+    let buttons = Buttons {}
+    let _ = buttons.pressed()
+    let screen = all_screens()
+    let monitor: u64 = 0
+    let scale: f32 = 1.0
+    let covered = false
+    let start = win.now()
+    let last = start
+    let look_again = start
+    let shown = start
+    while true {
+        while win.next(mut msg) is .Some(m) { if m.0 == win.DISPLAYS { monitor = 0 } }
+        let news = mail.with_mutex({ mut m => (m.quit, m.version, m.settings) })
+        if news.0 { break }
+        let now = win.now()
+        if news.1 != version {
+            let fresh = version == 0 || news.2.preset != settings.preset || news.2.high_contrast != settings.high_contrast || news.2.look() != settings.look()
+            if news.2.kind() != settings.kind() { trail.clear() }
+            version = news.1
+            settings = news.2
+            if fresh { palette = settings.palette() }
+            look_again = now
+        }
+        let dt = std.f64.min(now - last, 0.05).to_f32()
+        last = now
+        if !settings.hide_fullscreen { covered = false } else if now >= look_again {
+            covered = is_covered()
+            look_again = now + 0.5
+        }
+        if !settings.enabled || covered {
+            trail.clear()
+            o.hide()
+            listen(o.window, mut listening, false)
+            // switched off, only a change matters
+            sleep_until_something(if settings.enabled { 250 } else { win.FOREVER })
+            let _ = buttons.pressed()
+            continue
+        }
+
+        let place = mouse()
+        if place is .Some(at) {
+            let on = win.Win.screen_at(at[0].to_u32().to_u64() | (at[1].to_u32().to_u64() << 32), 2)
+            if on != monitor {
+                monitor = on
+                screen = all_screens()
+                let (x, y) = (96u32, 96u32)
+                scale = if win.Win.dpi_of(on, 0, mut x, mut y) >= 0 { std.f32.clamp(x.to_f32() / 96.0, 0.5, 4.0) } else { 1.0 }
+            }
+        }
+        let point: Option<(f32, f32)> = if place is .Some(at) { .Some((at[0].to_f32(), at[1].to_f32())) } else { .None }
+        let clicked = buttons.pressed()
+        trail.step(now - start, dt, point, clicked, settings.params(scale, now - start))
+        if trail.is_idle() {
+            o.hide()
+            // while the mouse can't be seen it belongs to a game, which moves it all the time
+            let seen = point is .Some(_)
+            listen(o.window, mut listening, seen)
+            sleep_until_something(if seen { 250 } else { 100 })
+            continue
+        }
+        listen(o.window, mut listening, false)
+        let _ = o.paint(trail, palette, screen)
+
+        // waits for the next picture of the screen. Should Windows not wait, a timer does
+        let least: f64 = if win.Win.wait_for_picture() >= 0 { 0.004 } else { 0.0083 }
+        // only on a screen that is quick enough: this never makes it slower than 60 pictures a second
+        if o.used > MANY && win.now() - shown < 0.0075 { let _ = win.Win.wait_for_picture() }
+        let spent = win.now() - shown
+        if spent < least {
+            let tenths = std.num.max(((least - spent) * 10000000.0).to_i64(), 1)
+            if timer != 0 && win.Win.timer_set(timer, [0 - tenths], 0, 0, 0, 0) != 0 { let _ = win.Win.wait(timer, 50) } else { win.Win.sleep(((least - spent) * 1000.0).to_u32() + 1) }
+        }
+        shown = win.now()
+    }
+    listen(o.window, mut listening, false)
+    o.close()
+    if timer != 0 { let _ = win.Win.close(timer) }
+}

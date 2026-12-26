@@ -1,0 +1,299 @@
+/// The icon in the notification area with its menu, the hotkey, and the settings file.
+namespace app
+
+pub const VERSION: str = "2.0.3"
+
+/// What can be chosen in the menu.
+@derive(Copy, std.Eq, Show)
+pub enum Do {
+    Toggle
+    Colour(u64)
+    Width(f32)
+    Length(f32)
+    Glow(f32)
+    Fade(f32)
+    Motion(f32)
+    Sparks
+    Clicks
+    Contrast
+    Fullscreen
+    Startup
+    Edit
+    Reset
+    Quit
+}
+
+/// The settings after something was chosen in the menu.
+pub fn Settings.after(s: Settings, what: Do) -> Settings {
+    match what {
+        .Toggle => Settings { enabled: !s.enabled, ..s }
+        .Colour(i) => Settings { preset: i, ..s }
+        .Width(v) => Settings { width: v, ..s }
+        .Length(v) => Settings { length: v, ..s }
+        .Glow(v) => Settings { glow: v, ..s }
+        .Fade(v) => Settings { fade: v, ..s }
+        .Motion(v) => Settings { follow: v, ..s }
+        .Sparks => Settings { sparks: !s.sparks, ..s }
+        .Clicks => Settings { clicks: !s.clicks, ..s }
+        .Contrast => Settings { high_contrast: !s.high_contrast, ..s }
+        .Fullscreen => Settings { hide_fullscreen: !s.hide_fullscreen, ..s }
+        // the user's own colours are work, and stay
+        .Reset => Settings { outer: s.outer, mid: s.mid, inner: s.inner, ..Settings {} }
+        .Startup | .Edit | .Quit => s
+    }
+}
+
+/// A line of the menu. With neither something to do nor lines of its own it is only text, and without text
+/// it is a gap.
+pub struct Line {
+    pub text: str = ""
+    pub act: Option<Do> = .None
+    /// Has a mark in front of it: a tick, or a dot if it is one of several.
+    pub mark: bool = false
+    pub dot: bool = false
+    pub sub: Vec<Line> = []
+}
+
+fn tick(text: str, act: Do, on: bool) -> Line { Line { text: text.clone(), act: .Some(act), mark: on } }
+
+/// Several values of which one is chosen. None of them is marked if the file says something else.
+fn choice(text: str, now: f32, all: [(str, f32)], act: fn(f32) -> Do) -> Line {
+    let sub: Vec<Line> = []
+    for c in all { sub.push(Line { text: c.0.clone(), act: .Some(act(c.1)), mark: (c.1 - now).abs() <= 0.001 * std.f32.max(c.1, 1.0), dot: true }) }
+    Line { text: text.clone(), sub }
+}
+
+/// The menu. `secret` shows what isn't there otherwise.
+pub fn menu_of(s: Settings, startup: bool, hotkey: bool, secret: bool) -> Vec<Line> {
+    let colors: Vec<Line> = []
+    let i: u64 = 0
+    for c in colours() {
+        if i < BLOOD || secret || s.preset == BLOOD {
+            if i == BLOOD { colors.push(Line {}) }
+            colors.push(Line { text: c.label.clone(), act: .Some(.Colour(i)), mark: s.preset == i, dot: true })
+        }
+        i += 1
+    }
+    [
+        Line { text: "GlowTrail $VERSION, made in Blood" }
+        Line {}
+        tick(if hotkey { "Trail on\tCtrl+Alt+T" } else { "Trail on" }, .Toggle, s.enabled)
+        Line {}
+        Line { text: "Color", sub: colors }
+        choice("Width", s.width, [("Hairline", 3.0), ("Thin", 5.0), ("Normal", 7.0), ("Bold", 11.0), ("Huge", 16.0)], { v => .Width(v) })
+        choice("Length", s.length, [("Short", 180.0), ("Medium", 420.0), ("Long", 800.0), ("Endless", 1600.0)], { v => .Length(v) })
+        choice("Glow", s.glow, [("None", 0.0), ("Soft", 10.0), ("Medium", 18.0), ("Intense", 30.0)], { v => .Glow(v) })
+        choice("Fade", s.fade, [("Quick", 0.25), ("Normal", 0.45), ("Slow", 0.9), ("Lingering", 1.6)], { v => .Fade(v) })
+        choice("Motion", s.follow, [("Snappy", 1.0), ("Smooth", 0.75), ("Floaty", 0.35)], { v => .Motion(v) })
+        Line {}
+        tick("Sparks", .Sparks, s.sparks)
+        tick("Click ripples", .Clicks, s.clicks)
+        tick("High contrast (light backgrounds)", .Contrast, s.high_contrast)
+        tick("Hide in fullscreen apps and games", .Fullscreen, s.hide_fullscreen)
+        tick("Launch at startup", .Startup, startup)
+        Line {}
+        tick("Edit settings file…", .Edit, false)
+        tick("Reset to defaults", .Reset, false)
+        Line {}
+        tick("Quit GlowTrail", .Quit, false)
+    ]
+}
+
+/// Fills a menu. The number of a line is its place in `acts`, counted from 1.
+fn fill(menu: u64, lines: [Line], mut acts: Vec<Do>) needs { win.Win } {
+    for l in lines {
+        let text = win.wide(l.text)
+        if !l.sub.is_empty() {
+            let inner = win.Win.menu_new()
+            fill(inner, l.sub, mut acts)
+            let _ = win.Win.menu_add(menu, 0x10, inner, text)
+        } else if l.act is .Some(act) {
+            acts.push(act)
+            let _ = win.Win.menu_add(menu, (if l.mark { 8 } else { 0 }) | (if l.dot { 0x200 } else { 0 }), acts.len(), text)
+        } else { let _ = win.Win.menu_add(menu, if l.text == "" { 0x800 } else { 1 }, 0, text) }
+    }
+}
+
+/// Lets menus follow Windows' dark mode. Windows offers this only by number, so nothing happens if a later
+/// version should no longer have it.
+fn dark_menus() needs { win.Win } {
+    let dll = win.Win.library(win.wide("uxtheme.dll"), 0, 0x800)
+    if dll == 0 { return }
+    let set = win.Win.library_find(dll, 135)
+    let refresh = win.Win.library_find(dll, 136)
+    if set != 0 && refresh != 0 {
+        let _ = win.Win.f_i(set, 1)
+        win.Win.f_do(refresh)
+    }
+}
+
+// ---- the icon ----
+
+/// The icon as pixels, four bytes each: a glowing dot in the colour of the trail, or something else.
+pub fn picture(size: u64, s: Settings) -> Vec<u32> {
+    let heat = draw.Heat {}
+    heat.begin(size, size)
+    let n = size.to_f32()
+    let palette = if s.preset == BLOOD { draw.blood() } else if s.enabled { Settings { high_contrast: false, ..s }.palette() } else { draw.plain(draw.look(0x3C3C42, 0x6E6E76, 0x84848C), false) }
+    if s.preset == BLOOD {
+        let dry: f32 = if s.enabled { 0.0 } else { 0.9 }
+        let e = draw.End { x: n * 0.5, y: n * 0.65, r: n * 0.29, a: draw.WET, g: n * 0.05, p: dry }
+        heat.stroke(draw.Stroke { from: draw.End { y: n * 0.10, r: 0.2, ..e }, to: e })
+        heat.stroke(draw.Stroke { from: draw.End { x: n * 0.42, y: n * 0.56, r: n * 0.15, a: 1.1, g: 0.0, p: dry }, to: draw.End { x: n * 0.42, y: n * 0.60, r: n * 0.15, a: 1.1, g: 0.0, p: dry }, soft: n * 0.15 })
+    } else {
+        let e = draw.End { x: n * 0.5, y: n * 0.5, r: n * 0.23, a: 0.70, g: n * 0.27, p: if s.preset == SPECTRUM && s.enabled { 0.8 } else { 0.0 } }
+        let wide = if s.preset == RAINBOW && s.enabled { n * 0.14 } else { 0.0 }
+        heat.stroke(draw.Stroke { from: draw.End { x: e.x - wide, ..e }, to: draw.End { x: e.x + wide, p: if wide > 0.0 { 0.85 } else { e.p }, ..e } })
+        // it is brightest in the middle
+        if s.enabled {
+            let m = draw.End { r: n * 0.12, a: 0.95, g: 0.0, ..e }
+            heat.stroke(draw.Stroke { from: draw.End { x: e.x - wide, ..m }, to: draw.End { x: e.x + wide, p: if wide > 0.0 { 0.85 } else { e.p }, ..m }, soft: n * 0.14 })
+        }
+    }
+    let out: Vec<u32> = Vec.filled(size * size, 0)
+    for y in 0..size {
+        let (a, b) = heat.span(y)
+        if a < b { heat.colour(y, palette, mut out.items.slice_mut(y * size + a, (y + 1) * size)) }
+    }
+    // an icon wants its colours as they are, not multiplied with how much they cover
+    for p in mut out {
+        let c = p >> 24
+        if c == 0 { continue }
+        let v = c << 24
+        for k in [0u32, 8, 16] { v = v | (std.num.min((((p >> k) & 255) * 255 + c / 2) / c, 255) << k) }
+        p = v
+    }
+    out
+}
+
+fn icon_for(s: Settings) -> u64 needs { win.Win } {
+    let size = std.num.clamp(win.Win.metric(49), 16, 64)
+    let px = picture(size.to_u64(), s)
+    let bits: u64 = 0
+    let color = win.Win.bitmap_new(0, [40, size.to_u32(), (0 - size).to_u32(), 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0], 0, mut bits, 0, 0)
+    if color == 0 || bits == 0 { return 0 }
+    let _ = win.Win.put_longs_to(bits, px, px.len() * 4)
+    let none: Vec<u8> = Vec.zeroed_u8(((size + 15) / 16 * 2 * size).to_u64())
+    let mask = win.Win.bitmap_mask(size, size, 1, 1, none)
+    let icon = win.Win.icon_make([1, 0, mask, color])
+    let _ = win.Win.drawn_end(color)
+    let _ = win.Win.drawn_end(mask)
+    icon
+}
+
+@derive(Copy)
+priv struct Tray { window: u64, icon: u64 = 0, hidden: bool }
+
+// How long what Windows wants to know about an icon is, and where in it the text is.
+const ABOUT: u64 = 976
+const ABOUT_TIP: u64 = 40
+
+/// `what` is 0 for a new icon, 1 for another one and 2 for none.
+fn Tray.tell(mut t: Tray, what: u32, s: Settings) needs { win.Win } {
+    if t.hidden { return }
+    let d: Vec<u8> = Vec.zeroed_u8(ABOUT)
+    win.put32(mut d, 0, ABOUT.to_u32())
+    win.put64(mut d, 8, t.window)
+    win.put32(mut d, 16, 1)
+    if what == 2 {
+        let _ = win.Win.icon_notify(2, d)
+        if t.icon != 0 { let _ = win.Win.icon_end(t.icon) }
+        return
+    }
+    let icon = icon_for(s)
+    // the message, the picture and the text
+    win.put32(mut d, 20, 7)
+    win.put32(mut d, 24, win.FROM_ICON)
+    win.put64(mut d, 32, icon)
+    let i: u64 = 0
+    for c in win.wide(if s.enabled { "GlowTrail" } else { "GlowTrail (off)" }) {
+        win.put16(mut d, ABOUT_TIP + i * 2, c)
+        i += 1
+    }
+    if win.Win.icon_notify(what, d) == 0 && what == 1 { let _ = win.Win.icon_notify(0, d) }
+    if t.icon != 0 { let _ = win.Win.icon_end(t.icon) }
+    t.icon = icon
+}
+
+/// Asks what to do, with the menu at the mouse.
+fn ask(window: u64, s: Settings, hotkey: bool) -> Option<Do> needs { win.Win } {
+    let secret = win.Win.key_now(0x10) < 0
+    let menu = win.Win.menu_new()
+    let acts: Vec<Do> = []
+    fill(menu, menu_of(s, starts_with_windows(), hotkey, secret), mut acts)
+    let at: [i32; 2] = [0; 2]
+    let _ = win.Win.mouse_at(mut at)
+    // without this the menu stays open when the user clicks elsewhere
+    let _ = win.Win.window_front(window)
+    // gives the choice back, takes the right button too, and opens upwards
+    let n = win.Win.menu_ask(menu, 0x01A2, at[0], at[1], window, 0)
+    let _ = win.Win.message_post(window, 0, 0, 0)
+    let _ = win.Win.menu_end(menu)
+    if n > 0 && n.to_u64() <= acts.len() { .Some(acts[n.to_u64() - 1]) } else { .None }
+}
+
+/// Everything that isn't drawing. Returns when the user quits.
+pub fn serve(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, first: Settings, quiet: bool) needs { win.Win } {
+    let s = first
+    let msg: [u64; 6] = [0; 6]
+    let window = win.window(class_name("GlowTrailTray"), NOT_IN_TASKBAR)
+    if window == 0 { return }
+    dark_menus()
+    let hotkey = !quiet && win.Win.hotkey(0, 1, 0x4003, 0x54) != 0
+    let t = Tray { window, hidden: quiet }
+    t.tell(0, s)
+    // notices when the file is changed in an editor
+    let watch = win.Win.folder_watch(win.wide(folder()), 0, 0x11)
+    let watching: u32 = if watch != win.NOTHING && watch != 0 { 1 } else { 0 }
+    let open = true
+    while open {
+        let next = s
+        let save = false
+        if win.Win.message_wait(watching, [watch], win.FOREVER, 0x04FF, 4) == 0 && watching == 1 {
+            let _ = win.Win.folder_again(watch)
+            if win.read_text(file()) is .Some(text) { next = parse(text, s) }
+        }
+        while open && win.next(mut msg) is .Some(m) {
+            let act: Option<Do> = match m.0 {
+                win.FROM_ICON => if m.1 == 0x0202 || m.1 == 0x0205 { ask(window, next, hotkey) } else { .None }
+                // WM_HOTKEY
+                0x0312 => .Some(.Toggle)
+                win.CLOSE => .Some(.Quit)
+                win.TASKBAR => {
+                    t.tell(0, s)
+                    .None
+                }
+                _ => .None
+            }
+            let .Some(a) = act else { continue }
+            match a {
+                .Quit => { open = false }
+                .Startup => start_with_windows(!starts_with_windows())
+                .Edit => {
+                    if !win.exists(file()) { let _ = next.save() }
+                    let _ = win.Win.shell_open(0, win.wide("open"), win.wide(file()), 0, 0, 1)
+                }
+                _ => {
+                    next = next.after(a)
+                    save = true
+                }
+            }
+        }
+        if next != s {
+            let other = next.enabled != s.enabled || next.preset != s.preset || next.look() != s.look()
+            s = next
+            let thread = mail.with_mutex({ mut m =>
+                m.settings = s
+                m.version += 1
+                m.thread
+            })
+            let _ = win.Win.thread_post(thread, win.WAKE, 0, 0)
+            if save { let _ = s.save() }
+            if other { t.tell(1, s) }
+        }
+    }
+    t.tell(2, s)
+    if hotkey { let _ = win.Win.hotkey_end(0, 1) }
+    if watching == 1 { let _ = win.Win.folder_done(watch) }
+    let _ = win.Win.window_end(window)
+}

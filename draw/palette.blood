@@ -1,0 +1,128 @@
+/// Turns heat into colours. A palette has one row, or `ROWS` of them if the colour changes along the trail
+/// or with time. Each row goes from cold, which is see-through, to the hot middle of the stroke.
+namespace draw
+
+/// Red, green and blue, from 0 to 1.
+@derive(Copy, std.Eq, Show)
+pub struct Rgb { pub r: f32, pub g: f32, pub b: f32 }
+
+/// The colours of a trail from the outside in.
+@derive(Copy, std.Eq, Show)
+pub struct Look { pub outer: Rgb, pub mid: Rgb, pub inner: Rgb }
+
+/// From a number such as 0xFF3CAC.
+pub fn rgb(c: u32) -> Rgb { Rgb { r: ((c >> 16) & 255).to_f32() / 255.0, g: ((c >> 8) & 255).to_f32() / 255.0, b: (c & 255).to_f32() / 255.0 } }
+
+pub fn look(outer: u32, mid: u32, inner: u32) -> Look { Look { outer: rgb(outer), mid: rgb(mid), inner: rgb(inner) } }
+
+pub fn Rgb.mix(a: Rgb, b: Rgb, t: f32) -> Rgb { Rgb { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t } }
+
+const BLACK: Rgb = Rgb { r: 0.0, g: 0.0, b: 0.0 }
+const WHITE: Rgb = Rgb { r: 1.0, g: 1.0, b: 1.0 }
+
+/// From 0 to 1, slow at both ends.
+pub fn smooth(t: f32) -> f32 {
+    let x = std.f32.clamp(t, 0.0, 1.0)
+    x * x * (3.0 - 2.0 * x)
+}
+
+pub fn hsv(hue: f32, s: f32, v: f32) -> Rgb {
+    let h = std.f32.rem_euclid(hue, 1.0) * 6.0
+    let i = h.floor()
+    let f = h - i
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)))
+    match i.to_u32() {
+        0 => Rgb { r: v, g: t, b: p }
+        1 => Rgb { r: q, g: v, b: p }
+        2 => Rgb { r: p, g: v, b: t }
+        3 => Rgb { r: p, g: q, b: v }
+        4 => Rgb { r: t, g: p, b: v }
+        _ => Rgb { r: v, g: p, b: q }
+    }
+}
+
+/// The colours of the rainbow at one place in it.
+pub fn rainbow(hue: f32) -> Look { Look { outer: hsv(hue, 1.0, 0.8), mid: hsv(hue + 0.05, 0.85, 1.0), inner: hsv(hue + 0.1, 0.22, 1.0) } }
+
+/// From this heat on, a pixel has this colour and hides this much of what is behind it.
+@derive(Copy)
+struct Stop { heat: f32, colour: Rgb, alpha: f32 }
+
+/// The way Windows wants a pixel: the colour already multiplied with how much it covers.
+fn pixel(c: Rgb, alpha: f32) -> u32 {
+    let a = std.f32.clamp(alpha, 0.0, 1.0)
+    (byte(a) << 24) | (byte(c.r * a) << 16) | (byte(c.g * a) << 8) | byte(c.b * a)
+}
+
+fn byte(x: f32) -> u32 { (std.f32.clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+fn push_row(mut out: Vec<u32>, stops: [Stop; 5]) {
+    out.push(0)
+    let j: u64 = 0
+    for i in 1..LEVELS {
+        let v = i.to_f32() / (LEVELS - 1).to_f32()
+        while j + 2 < 5 && v > stops[j + 1].heat { j += 1 }
+        let (a, b) = (stops[j], stops[j + 1])
+        let t = smooth((v - a.heat) / (b.heat - a.heat))
+        out.push(pixel(a.colour.mix(b.colour, t), a.alpha + (b.alpha - a.alpha) * t))
+    }
+}
+
+/// What a trail with this look is made of. With `contrast` it gets a dark edge that stays visible on white.
+fn stops_of(l: Look, contrast: bool) -> [Stop; 5] {
+    if contrast {
+        [
+            Stop { heat: 0.0, colour: BLACK, alpha: 0.0 }
+            Stop { heat: 0.30, colour: BLACK, alpha: 0.40 }
+            Stop { heat: 0.55, colour: BLACK.mix(l.mid, 0.55), alpha: 0.92 }
+            Stop { heat: 0.75, colour: l.mid, alpha: 1.0 }
+            Stop { heat: 1.0, colour: l.inner, alpha: 1.0 }
+        ]
+    } else {
+        [
+            Stop { heat: 0.0, colour: l.outer, alpha: 0.0 }
+            Stop { heat: 0.28, colour: l.outer, alpha: 0.40 }
+            Stop { heat: 0.55, colour: l.mid, alpha: 0.88 }
+            Stop { heat: 0.80, colour: l.inner, alpha: 1.0 }
+            Stop { heat: 1.0, colour: l.inner.mix(WHITE, 0.6), alpha: 1.0 }
+        ]
+    }
+}
+
+/// A palette with one row.
+pub fn plain(l: Look, contrast: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(LEVELS)
+    push_row(mut out, stops_of(l, contrast))
+    out
+}
+
+/// A palette whose rows go once through the rainbow.
+pub fn all_colours(contrast: bool) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(LEVELS * ROWS)
+    for i in 0..ROWS { push_row(mut out, stops_of(rainbow(i.to_f32() / ROWS.to_f32()), contrast)) }
+    out
+}
+
+/// How hot blood is drawn. What is hotter is where light falls on it.
+pub const WET: f32 = 0.62
+
+/// A palette for blood. The first row is fresh, the last one has dried. It covers what is behind it and
+/// doesn't glow: around it there is only a bit of shadow.
+pub fn blood() -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(LEVELS * ROWS)
+    for i in 0..ROWS {
+        let dry = smooth(i.to_f32() / (ROWS - 1).to_f32())
+        let rim = rgb(0x2A0002).mix(rgb(0x160303), dry)
+        let body = rgb(0x9C0009).mix(rgb(0x4A0806), dry)
+        let lit = rgb(0xDE1620).mix(rgb(0x6A120E), dry)
+        let light = rgb(0xFF9A92).mix(rgb(0x8A3A32), dry)
+        push_row(mut out, [
+            Stop { heat: 0.0, colour: BLACK, alpha: 0.0 }
+            Stop { heat: 0.30, colour: rim, alpha: 0.55 }
+            Stop { heat: 0.56, colour: body, alpha: 0.98 }
+            Stop { heat: 0.82, colour: lit, alpha: 1.0 }
+            Stop { heat: 1.0, colour: light, alpha: 1.0 }
+        ])
+    }
+    out
+}

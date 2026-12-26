@@ -1,0 +1,140 @@
+/// Turns what the compiler makes into the program people get: `finish <from> <to> <version>`. Puts in the icon,
+/// the version and the manifest, and makes it a program without a console. Blood has no way of its own for these.
+namespace finish
+
+pub shareable extern service Res {
+    fn begin(@ptr file: [u16], fresh: i32) -> u64 = "BeginUpdateResourceW";
+    fn put(h: u64, kind: u64, name: u64, lang: u16, @ptr data: [u8], n: u32) -> i32 = "UpdateResourceW";
+    fn end(h: u64, forget: i32) -> i32 = "EndUpdateResourceW";
+    fn last_error() -> u32 = "GetLastError";
+}
+
+fn put16(mut b: [u8], at: u64, v: u16) {
+    b[at] = (v & 0xFF).to_u8()
+    b[at + 1] = (v >> 8).to_u8()
+}
+fn get16(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+fn get32(b: [u8], at: u64) -> u32 { get16(b, at).to_u32() | (get16(b, at + 2).to_u32() << 16) }
+
+/// UTF-16 with a zero at the end, the way Windows wants it.
+fn wide(s: str) -> Vec<u16> {
+    let out = std.utf16.utf8_to_utf16(s)
+    out.push(0)
+    out
+}
+
+const MANIFEST: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
+<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">
+  <assemblyIdentity type=\"win32\" name=\"GlowTrail\" version=\"VERSION.0\" processorArchitecture=\"amd64\"/>
+  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\"><security><requestedPrivileges><requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\"/></requestedPrivileges></security></trustInfo>
+  <compatibility xmlns=\"urn:schemas-microsoft-com:compatibility.v1\"><application><supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\"/></application></compatibility>
+  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\"><windowsSettings>
+    <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness>
+    <longPathAware xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">true</longPathAware>
+  </windowsSettings></application>
+  <dependency><dependentAssembly><assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"amd64\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/></dependentAssembly></dependency>
+</assembly>
+"
+
+fn push16(mut b: Vec<u8>, v: u16) {
+    b.push((v & 0xFF).to_u8())
+    b.push((v >> 8).to_u8())
+}
+fn push32(mut b: Vec<u8>, v: u32) {
+    push16(mut b, (v & 0xFFFF).to_u16())
+    push16(mut b, (v >> 16).to_u16())
+}
+fn even(mut b: Vec<u8>) { while b.len() % 4 != 0 { b.push(0) } }
+
+/// Text the way Windows keeps it, with a zero at the end.
+fn wide_bytes(s: str) -> Vec<u8> {
+    let b: Vec<u8> = []
+    for u in wide(s) { push16(mut b, u) }
+    b
+}
+
+/// A block of the version resource: a name, a value and more blocks.
+fn block(name: str, text: bool, value: [u8], inner: [Vec<u8>]) -> Vec<u8> {
+    let b: Vec<u8> = [0, 0, 0, 0, 0, 0]
+    for x in wide_bytes(name) { b.push(x) }
+    even(mut b)
+    for x in value { b.push(x) }
+    for i in inner {
+        even(mut b)
+        for x in i { b.push(x) }
+    }
+    let size = b.len().to_u16()
+    let words = (if text { value.len() / 2 } else { value.len() }).to_u16()
+    put16(mut b, 0, size)
+    put16(mut b, 2, words)
+    put16(mut b, 4, if text { 1 } else { 0 })
+    b
+}
+
+pub fn version_info(version: str) -> Vec<u8> {
+    let n: Vec<u32> = []
+    for part in version.split(".") { n.push((std.text.parse_u64(part) catch { _ => 0u64 }).to_u32()) }
+    while n.len() < 4 { n.push(0) }
+    let fixed: Vec<u8> = []
+    push32(mut fixed, 0xFEEF04BD)
+    push32(mut fixed, 0x00010000)
+    for _ in 0u64..2 {
+        push32(mut fixed, (n[0] << 16) | n[1])
+        push32(mut fixed, (n[2] << 16) | n[3])
+    }
+    for x in [0x3Fu32, 0, 0x00040004, 1, 0, 0, 0] { push32(mut fixed, x) }
+    let lines: Vec<Vec<u8>> = []
+    for (k, v) in [("FileDescription", "GlowTrail"), ("FileVersion", version.clone()), ("InternalName", "GlowTrail"), ("OriginalFilename", "GlowTrail.exe"), ("ProductName", "GlowTrail"), ("ProductVersion", version.clone())] {
+        lines.push(block(k, true, wide_bytes(v), []))
+    }
+    let strings = block("StringFileInfo", true, [], [block("040904B0", true, [], lines)])
+    let vars = block("VarFileInfo", true, [], [block("Translation", false, [0x09, 0x04, 0xB0, 0x04], [])])
+    block("VS_VERSION_INFO", false, fixed, [strings, vars])
+}
+
+/// Makes it a program with windows instead of one for the console.
+pub fn without_console(mut exe: [u8]) -> bool {
+    if exe.len() < 1024 || exe[0] != 'M' || exe[1] != 'Z' { return false }
+    let at = get32(exe, 0x3C).to_u64()
+    if at + 94 > exe.len() || get32(exe, at) != 0x4550 { return false }
+    put16(mut exe, at + 92, 2)
+    true
+}
+
+/// What went wrong, or nothing.
+fn finish_file(from: str, to: str, version: str) -> str needs { Res, std.sys.Fs } fails { std.sys.IoError } {
+    let exe = std.sys.Fs.read(from)?
+    if !without_console(mut exe) { return "$from is no program" }
+    std.sys.Fs.write(to, exe)?
+    let ico = std.sys.Fs.read("assets/glowtrail.ico")?
+    let h = Res.begin(wide(to), 1)
+    if h == 0 { return "Windows does not let $to be changed: ${Res.last_error()}" }
+    let good = true
+    // the file's list of pictures becomes the group, with numbers instead of positions
+    let group: Vec<u8> = []
+    for i in 0u64..6 { group.push(ico[i]) }
+    for i in 0..get16(ico, 4).to_u64() {
+        let at = 6 + i * 16
+        let (size, start) = (get32(ico, at + 8).to_u64(), get32(ico, at + 12).to_u64())
+        good = good && Res.put(h, 3, i + 1, 0x0409, ico[start..start + size], size.to_u32()) != 0
+        for k in 0u64..12 { group.push(ico[at + k]) }
+        push16(mut group, (i + 1).to_u16())
+    }
+    let about = version_info(version)
+    let manifest = std.bytes.of_str(MANIFEST.replace("VERSION", version))
+    good = good && Res.put(h, 14, 1, 0x0409, group, group.len().to_u32()) != 0
+    good = good && Res.put(h, 16, 1, 0x0409, about, about.len().to_u32()) != 0
+    good = good && Res.put(h, 24, 1, 0x0409, manifest, manifest.len().to_u32()) != 0
+    if Res.end(h, if good { 0 } else { 1 }) == 0 || !good { return "Windows does not take the resources: ${Res.last_error()}" }
+    ""
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let trouble = if args.len() != 3 { "finish <from> <to> <version>" } else {
+        provide { std.Unsafe } { provide { Res } { finish_file(args[0], args[1], args[2]) catch { e => "$e" } } }
+    }
+    if trouble == "" { return 0 }
+    std.sys.Stdio.eprintln(trouble)
+    1
+}

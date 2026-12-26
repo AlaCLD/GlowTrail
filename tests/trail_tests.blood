@@ -1,0 +1,169 @@
+/// How the trail follows the mouse.
+namespace trail_tests
+
+const P: draw.Params = draw.Params {}
+
+fn walk(mut t: draw.Trail, from: f64, seconds: f64, rate: f64, p: draw.Params) -> f64 {
+    let now = from
+    while now < from + seconds {
+        t.step(now, (1.0 / rate).to_f32(), .Some(paint_tests.hand(now, 1500.0, 900.0)), false, p)
+        now += 1.0 / rate
+    }
+    now
+}
+
+fn rest(mut t: draw.Trail, from: f64, seconds: f64, at: Option<(f32, f32)>, p: draw.Params) -> f64 {
+    let now = from
+    while now < from + seconds {
+        t.step(now, 0.005, at, false, p)
+        now += 0.005
+    }
+    now
+}
+
+test "nothing moves, nothing is drawn" {
+    for kind in [draw.Kind.Glow, .Rainbow, .Blood] {
+        let t = draw.Trail {}
+        let _ = rest(mut t, 0.0, 2.0, .Some((300.0, 300.0)), draw.Params { kind, ..P })
+        assert(t.is_idle())
+    }
+}
+
+test "the trail goes away when the mouse rests, and when it is hidden" {
+    for kind in [draw.Kind.Glow, .Rainbow, .Blood] {
+        for hidden in [false, true] {
+            let p = draw.Params { kind, ..P }
+            let t = draw.Trail {}
+            let now = walk(mut t, 0.0, 1.0, 180.0, p)
+            assert(!t.is_idle())
+            let end = paint_tests.hand(now, 1500.0, 900.0)
+            let _ = rest(mut t, now, 2.5, if hidden { .None } else { .Some(end) }, p)
+            assert(t.is_idle())
+        }
+    }
+}
+
+test "the trail ends at the mouse" {
+    let p = draw.Params { follow: 1.0, ..P }
+    let t = draw.Trail {}
+    let now = walk(mut t, 0.0, 1.0, 144.0, p)
+    let (x, y) = paint_tests.hand(now - 1.0 / 144.0, 1500.0, 900.0)
+    let head = t.strokes[0].to
+    assert((head.x - x).abs() < 0.1 && (head.y - y).abs() < 0.1)
+    assert((head.a - 1.0).abs() < 0.01)
+}
+
+test "the trail is as long as it may be" {
+    for long in [100.0f32, 420.0, 1600.0] {
+        let t = draw.Trail {}
+        let _ = walk(mut t, 0.0, 6.0, 180.0, draw.Params { length: long, fade: 5.0, sparks: false, ..P })
+        let sum: f32 = 0.0
+        for s in t.strokes { sum += std.f32.hypot(s.to.x - s.from.x, s.to.y - s.from.y) }
+        // a bit of the end can't be seen any more
+        assert(sum < long + 45.0 && sum > long * 0.85)
+    }
+}
+
+test "long strokes look like the short ones they replace" {
+    // the picture with strokes joined, and with a limit that joins nothing
+    for p in [P, draw.Params { width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6, ..P }, draw.Params { width: 16.0, length: 800.0, kind: .Rainbow, ..P }] {
+        let q = draw.Params { sparks: false, ..p }
+        let (a, b) = (draw.Trail {}, draw.Trail { every_step: true })
+        let _ = walk(mut a, 0.0, 2.0, 180.0, q)
+        let _ = walk(mut b, 0.0, 2.0, 180.0, q)
+        assert(a.strokes.len() * 2 < b.strokes.len())
+        let (ha, hb) = (draw.Heat {}, draw.Heat {})
+        ha.begin(1500, 900)
+        hb.begin(1500, 900)
+        for s in a.strokes { ha.stroke(s) }
+        for s in b.strokes { hb.stroke(s) }
+        let worst: f32 = 0.0
+        for y in 0u64..900 { for x in 0u64..1500 { worst = std.f32.max(worst, (ha.at(x, y) - hb.at(x, y)).abs()) } }
+        std.test.assert_eq("worst pixel is $worst", worst < 0.1, true)
+    }
+}
+
+test "it looks the same at every refresh rate" {
+    for rate in [60.0f64, 240.0] {
+        let t = draw.Trail {}
+        let _ = walk(mut t, 0.0, 1.5, rate, P)
+        let u = draw.Trail {}
+        let _ = walk(mut u, 0.0, 1.5, 180.0, P)
+        let (a, b) = (t.strokes[0].to, u.strokes[0].to)
+        assert(std.f32.hypot(a.x - b.x, a.y - b.y) < 45.0)
+    }
+}
+
+test "a click makes a ring that grows and goes away" {
+    let t = draw.Trail {}
+    t.step(0.0, 0.005, .Some((400.0, 400.0)), false, P)
+    t.step(0.005, 0.005, .Some((400.0, 400.0)), true, P)
+    t.step(0.01, 0.005, .Some((400.0, 400.0)), false, P)
+    assert(t.rings.len() == 1)
+    let small = t.rings[0].radius
+    t.step(0.1, 0.05, .Some((400.0, 400.0)), false, P)
+    assert(t.rings[0].radius > small)
+    let _ = rest(mut t, 0.1, 0.6, .Some((400.0, 400.0)), P)
+    assert(t.is_idle())
+    t.step(1.0, 0.005, .Some((400.0, 400.0)), true, draw.Params { clicks: false, ..P })
+    assert(t.is_idle())
+}
+
+test "every click makes a ring, however quick" {
+    // a click every 30, 20, 10 and 5 steps of 5 ms: from about 7 up to 40 in a second
+    for every in [30u64, 20, 10, 5] {
+        let t = draw.Trail {}
+        let most: u64 = 0
+        for i in 0u64..1000 {
+            let click = i % every == 0
+            t.step(i.to_f64() * 0.005, 0.005, .Some((400.0, 400.0)), click, P)
+            // the ring of this click is there right away, and it is the smallest
+            if click { assert(t.rings.len() >= 1 && t.rings[t.rings.len() - 1].radius < 8.0) }
+            most = std.num.max(most, t.rings.len())
+        }
+        assert(most >= 3 && most <= 8)
+        // and they all go away
+        let _ = rest(mut t, 5.0, 0.6, .Some((400.0, 400.0)), P)
+        assert(t.is_idle())
+    }
+}
+
+test "a click on the blood trail splashes" {
+    let p = P.bloody()
+    let t = draw.Trail {}
+    t.step(0.0, 0.005, .Some((400.0, 400.0)), false, p)
+    t.step(0.005, 0.005, .Some((400.0, 400.0)), true, p)
+    t.step(0.01, 0.005, .Some((400.0, 400.0)), false, p)
+    assert(t.strokes.len() >= 14 && t.rings.is_empty())
+}
+
+test "the heart calms down" {
+    let p = P.bloody()
+    let t = draw.Trail {}
+    let now = walk(mut t, 0.0, 2.0, 180.0, p)
+    let wild = t.rage
+    assert(wild > 0.3)
+    let _ = rest(mut t, now, 5.0, .Some((10.0, 10.0)), p)
+    assert(t.rage < wild * 0.2)
+}
+
+test "hours of moving the mouse, with jumps and pauses" (seed: u64) {
+    let dice = std.rand.seeded(seed + 7)
+    let kinds: [draw.Kind; 3] = [.Glow, .Rainbow, .Blood]
+    let t = draw.Trail {}
+    let now: f64 = 0.0
+    let at: (f32, f32) = (0.0, 0.0)
+    let p = P
+    for i in 0u64..60000 {
+        if i % 4000 == 0 { p = draw.Params { kind: kinds[(i / 4000) % 3], width: 1.0 + dice.unit_f32() * 39.0, length: 20.0 + dice.unit_f32() * 3980.0, glow: dice.unit_f32() * 80.0, fade: 0.05 + dice.unit_f32() * 4.9, taper: dice.unit_f32(), follow: 0.05 + dice.unit_f32() * 0.95, scale: 0.5 + dice.unit_f32() * 3.5, ..P } }
+        let dt: f32 = dice.unit_f32() * 0.05
+        now += dt.to_f64()
+        let how = dice.unit_f32()
+        if how < 0.01 { at = (dice.unit_f32() * 7680.0 - 1920.0, dice.unit_f32() * 2160.0 - 500.0) } else if how < 0.9 { at = (at.0 + (dice.unit_f32() - 0.5) * 60.0, at.1 + (dice.unit_f32() - 0.5) * 60.0) }
+        t.step(now, dt, if how > 0.98 { .None } else { .Some(at) }, how > 0.5 && how < 0.52, p)
+        for s in t.strokes { for v in s.room() { if !v.is_finite() { std.test.fail_msg("no number at $i") } } }
+        for r in t.rings { for v in r.room() { if !v.is_finite() { std.test.fail_msg("no number at $i") } } }
+        if t.strokes.len() > 8000 { std.test.fail_msg("${t.strokes.len()} strokes at $i") }
+    }
+    assert(now > 0.0)
+}
