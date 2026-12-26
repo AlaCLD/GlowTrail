@@ -1,7 +1,7 @@
 /// The icon in the notification area with its menu, the hotkey, and the settings file.
 namespace app
 
-pub const VERSION: str = "2.0.3"
+pub const VERSION: str = "2.0.4"
 
 /// What can be chosen in the menu.
 @derive(Copy, std.Eq, Show)

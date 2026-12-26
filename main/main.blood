@@ -9,6 +9,9 @@ struct Work { mail: std.sync.Shared<std.sync.Mutex<app.Mail>>, opacity: u8 }
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Win, std.sys.Host, std.sys.Threads.Live } {
         let quiet = std.os.args().contains("--quiet")
+        // Windows paints a program black that it takes for frozen, also the parts of it that can be seen through,
+        // and on some PCs it is very quick to think so. The tiles would black out the whole screen
+        win.Win.never_frozen()
         // pixels as they are, so that the trail is under the mouse on every monitor
         let _ = win.Win.dpi_aware(0xFFFFFFFFFFFFFFFC)
         let trial = win.variable("GLOWTRAIL_FOLDER") != ""

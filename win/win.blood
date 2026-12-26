@@ -65,6 +65,7 @@ pub shareable extern service Win {
     // windows
     @c_symbol("glowtrail_window") fn own_window() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
     fn class_new(@ptr about: [u64]) -> u16 = "RegisterClassExW";
+    fn never_frozen() = "DisableProcessWindowsGhosting";
     fn window_new(look: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, me: u64, arg: u64) -> u64 = "CreateWindowExW";
     fn window_end(h: u64) -> i32 = "DestroyWindow";
     fn window_default(h: u64, msg: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
