@@ -21,6 +21,8 @@ pub struct Settings {
     pub clicks: bool = true
     pub high_contrast: bool = false
     pub hide_fullscreen: bool = true
+    /// Looks for new versions, and installs them.
+    pub updates: bool = true
     /// The user's own colours, from the outside in.
     pub outer: u32 = 0x5B2BFF
     pub mid: u32 = 0xFF3CAC
@@ -172,6 +174,7 @@ pub fn parse(text: str, base: Settings) -> Settings {
             "clicks" => { s.clicks = yes(value, s.clicks) }
             "high_contrast" => { s.high_contrast = yes(value, s.high_contrast) }
             "hide_fullscreen" => { s.hide_fullscreen = yes(value, s.hide_fullscreen) }
+            "updates" => { s.updates = yes(value, s.updates) }
             _ => {}
         }
     }
@@ -223,6 +226,8 @@ pub fn Settings.text(s: Settings) -> str {
         "high_contrast = ${s.high_contrast}"
         "; hide while a fullscreen game, video or presentation is in front"
         "hide_fullscreen = ${s.hide_fullscreen}"
+        "; ask GitHub once a day for a new version, and install it at the next start"
+        "updates = ${s.updates}"
         ""
     ]
     std.text.join(lines, "\r\n")

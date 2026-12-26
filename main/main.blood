@@ -2,31 +2,43 @@
 ///
 /// One thread has the icon, the menu, the hotkey and the settings file, the other one has the window and draws.
 /// `--quiet` is for checks: everything works as usual, but there is no icon and the trail can't be seen.
+/// `--update` is for the helper described in `app/update.blood`.
 namespace glowtrail
 
 struct Work { mail: std.sync.Shared<std.sync.Mutex<app.Mail>>, opacity: u8 }
 
 pub fn main() -> u8 {
     provide { std.Unsafe } { provide { win.Win, std.sys.Host, std.sys.Threads.Live } {
-        let quiet = std.os.args().contains("--quiet")
+        let args = std.os.args()
+        if args.contains("--update") {
+            app.look_for_update(app.Source.github(), app.VERSION, app.folder())
+            return 0
+        }
+        let quiet = args.contains("--quiet")
         // Windows paints a program black that it takes for frozen, also the parts of it that can be seen through,
         // and on some PCs it is very quick to think so. The tiles would black out the whole screen
         win.Win.never_frozen()
         // pixels as they are, so that the trail is under the mouse on every monitor
         let _ = win.Win.dpi_aware(0xFFFFFFFFFFFFFFFC)
-        let trial = win.variable("GLOWTRAIL_FOLDER") != ""
-        let turn = win.Win.mutex_new(0, 0, win.wide(if trial { "Local\\GlowTrail.Trial" } else { "Local\\GlowTrail.Instance" }))
-        if win.Win.last_error() == 183 {
+        let turn = take_turn()
+        if turn == 0 {
             if !quiet { let _ = win.Win.message_box(0, win.wide("GlowTrail is already running. Look for its icon in the notification area."), win.wide("GlowTrail"), 0x40) }
             return 1
         }
         let settings = app.Settings.load()
+        if app.update_waits(app.VERSION, settings.updates, app.folder()) {
+            let _ = win.Win.close(turn)
+            if app.install(win.own_path(), args, app.VERSION, app.folder(), PATIENCE) { return 0 }
+            turn = take_turn()
+            if turn == 0 { return 1 }
+        }
+        let install = false
         if !win.exists(app.file()) { let _ = settings.save() }
         let mail = std.sync.Shared.new_mutex(move app.Mail { settings })
         let work = Work { mail: mail.share(), opacity: if quiet { 1 } else { 255 } }
         match std.sys.Thread.spawn(move work, std.sys.Thread.Options {}, { move w => draw_all(move w) }) {
             .Ok(thread) => {
-                app.serve(mail, settings, quiet)
+                install = app.serve(mail, settings, quiet)
                 let id = mail.with_mutex({ mut m =>
                     m.quit = true
                     m.thread
@@ -38,7 +50,21 @@ pub fn main() -> u8 {
         }
         std.sync.Shared.release_mutex(move mail)
         let _ = win.Win.close(turn)
+        // from here on there is room for the new version
+        if install && !app.install(win.own_path(), args, app.VERSION, app.folder(), PATIENCE) { app.start_again(args) }
     } }
+    0
+}
+
+/// How long a new version may take to show that it works, in milliseconds.
+const PATIENCE: u32 = 30000
+
+/// Only one GlowTrail runs at a time, except for trials. 0 if there is one already.
+priv fn take_turn() -> u64 needs { win.Win } {
+    let trial = win.variable("GLOWTRAIL_FOLDER") != ""
+    let h = win.Win.mutex_new(0, 0, win.wide(if trial { "Local\\GlowTrail.Trial" } else { "Local\\GlowTrail.Instance" }))
+    if win.Win.last_error() != 183 { return h }
+    let _ = win.Win.close(h)
     0
 }
 

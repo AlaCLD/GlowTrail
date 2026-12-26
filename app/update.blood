@@ -1,0 +1,399 @@
+/// New versions, from GitHub.
+///
+/// Once a day a second, short-lived process asks GitHub for the latest release, so that nothing waits for the
+/// internet next to the trail. A newer version is downloaded, checked, and then lies next to the settings until
+/// GlowTrail starts the next time, or until the user says in the menu that it should be now. Then it takes the
+/// place of the old one. If it does not start, the old one takes its place back.
+namespace app
+
+const FILE: str = "GlowTrail.exe"
+const DAY: u64 = 24 * 3600
+/// After trouble it is tried again sooner.
+const SOON: u64 = 2 * 3600
+/// No version is larger than this.
+const MOST: u64 = 64 * 1024 * 1024
+
+/// Where releases come from.
+pub struct Source { pub latest: str, pub files: str }
+
+pub fn Source.github() -> Source {
+    Source { latest: "https://api.github.com/repos/AlaCLD/GlowTrail/releases/latest", files: "https://github.com/AlaCLD/GlowTrail/releases/download/" }
+}
+
+/// What is known about new versions, as it is kept in the file `update.json`. `home` is the folder it is in.
+@derive(std.Json, std.Eq, Show)
+pub struct Latest {
+    /// When GitHub was asked, in seconds since 1970, and what went wrong, if anything did.
+    pub asked: u64 = 0
+    pub trouble: str = ""
+    /// The version that is waiting to be installed, and the SHA-256 of its file.
+    pub ready: str = ""
+    pub sum: str = ""
+    /// The user wants it now, also if updates are not to come by themselves.
+    pub agreed: bool = false
+    /// A version that did not start on this PC. It is left alone from then on.
+    pub bad: str = ""
+    /// The version before, until its file has been deleted.
+    pub before: str = ""
+    /// What the user has not been told yet.
+    pub news: str = ""
+}
+
+priv fn found_file(home: str) -> str { "$home\\update.json" }
+/// The new version, while it waits.
+priv fn waiting_file(home: str) -> str { "$home\\update.exe" }
+
+pub fn Latest.load(home: str) -> Latest needs { win.Win } {
+    let text = win.read_file(found_file(home)) catch { _ => return Latest {} }
+    std.json.decode_bytes<Latest>(text) catch { _ => Latest {} }
+}
+
+pub fn Latest.save(f: Latest, home: str) needs { win.Win } {
+    win.make_folder(home)
+    // without the file it is asked again sooner, and that is all
+    win.write_file(found_file(home), std.bytes.of_str(std.json.encode(f))) catch { _ => () }
+}
+
+/// What to say to a user who has asked for a new version.
+pub fn Latest.answer(f: Latest, own: str, by_itself: bool) -> str {
+    if f.trouble != "" { return "That did not work: ${f.trouble}." }
+    if f.ready != "" {
+        let when = if by_itself { "It is installed when GlowTrail starts the next time, or right away from the menu." } else { "You can install it from the menu." }
+        return "Version ${f.ready} is ready. $when"
+    }
+    if is_newer(f.bad, own) { return "Version ${f.bad} did not start on this PC, so $own stays." }
+    "Version $own is the latest one."
+}
+
+// ---- finding one ----
+
+@derive(std.Json)
+priv struct Asset { name: str = "", size: u64 = 0, digest: Option<str> = .None, browser_download_url: str = "" }
+@derive(std.Json)
+priv struct Release { tag_name: str = "", assets: Vec<Asset> = [] }
+
+/// "2.10.0" as three numbers. None if it is anything else.
+priv fn numbers(version: str) -> Option<[u64; 3]> {
+    let parts = std.text.split(version, ".")
+    if parts.len() != 3 { return .None }
+    let out: [u64; 3] = [0; 3]
+    for i in 0u64..3 {
+        if parts[i].len() > 6 { return .None }
+        out[i] = std.text.parse_u64(parts[i]) catch { _ => return .None }
+    }
+    .Some(out)
+}
+
+pub fn is_newer(version: str, than: str) -> bool {
+    let .Some(a) = numbers(version) else { return false }
+    let .Some(b) = numbers(than) else { return false }
+    for i in 0u64..3 { if a[i] != b[i] { return a[i] > b[i] } }
+    false
+}
+
+/// The SHA-256 of a file the way GitHub writes it.
+pub fn sum_of(data: [u8]) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let s = ""
+    for b in std.crypto.sha256(data) {
+        s.push_scalar(digits[(b >> 4).to_u64()].to_u32())
+        s.push_scalar(digits[(b & 15).to_u64()].to_u32())
+    }
+    s
+}
+
+/// The work of the second process: looks for a version newer than `own` and gets it.
+pub fn look_for_update(source: Source, own: str, home: str) needs { win.Win } {
+    let f = Latest.load(home)
+    f.trouble = ""
+    get_newer(mut f, source, own, home) catch { e => { f.trouble = e.message() } }
+    f.asked = win.unix_time()
+    f.save(home)
+}
+
+priv fn get_newer(mut f: Latest, source: Source, own: str, home: str) needs { win.Win } fails { win.Fault } {
+    let answer = win.fetch(source.latest, 4 * 1024 * 1024)?
+    let r = std.json.decode_bytes<Release>(answer) catch { _ => fail win.Fault.new("GitHub's answer makes no sense") }
+    let version = std.text.strip_prefix(r.tag_name, "v") catch { _ => r.tag_name.clone() }
+    if !is_newer(version, own) || version == f.bad {
+        f.drop_waiting(home)
+        return
+    }
+    if f.ready == version && f.is_whole(home) { return }
+    f.drop_waiting(home)
+    for a in r.assets {
+        if a.name != FILE { continue }
+        let sum = std.text.strip_prefix(a.digest ?? "", "sha256:") catch { _ => fail win.Fault.new("version $version has no SHA-256") }
+        if a.size == 0 || a.size > MOST { fail win.Fault.new("version $version has a strange size: ${a.size}") }
+        if !std.text.starts_with(a.browser_download_url, source.files) { fail win.Fault.new("version $version is somewhere else: ${a.browser_download_url}") }
+        let data = win.fetch(a.browser_download_url, a.size)?
+        if data.len() != a.size || sum_of(data) != sum { fail win.Fault.new("version $version did not arrive in one piece") }
+        win.write_file(waiting_file(home), data)?
+        if win.version_of(waiting_file(home)) != version {
+            win.delete_file(waiting_file(home))
+            fail win.Fault.new("the file of version $version is something else")
+        }
+        f.ready = version
+        f.sum = sum
+        return
+    }
+    fail win.Fault.new("version $version has no $FILE")
+}
+
+priv fn Latest.drop_waiting(mut f: Latest, home: str) needs { win.Win } {
+    if f.ready == "" { return }
+    f.ready = ""
+    f.sum = ""
+    f.agreed = false
+    win.delete_file(waiting_file(home))
+}
+
+/// The waiting file is still what was downloaded.
+fn Latest.is_whole(f: Latest, home: str) -> bool needs { win.Win } {
+    let data = win.read_file(waiting_file(home)) catch { _ => return false }
+    f.sum != "" && sum_of(data) == f.sum
+}
+
+// ---- installing it ----
+
+/// The event with which a new version tells the old one that it works.
+priv fn open_started() -> u64 needs { win.Win } {
+    let name = win.lasting("Local\\${class_name("GlowTrailStarted")}")
+    let h = win.Win.event_new(0, 1, 0, name)
+    win.forget(name)
+    h
+}
+
+/// Where the version before goes during an update.
+pub fn old_file(program: str) -> str {
+    let name = if std.text.ascii_lower_str(program).ends_with(".exe") { program[0..program.len() - 4].clone() } else { program.clone() }
+    "$name.old.exe"
+}
+
+/// Something newer than `own` is there and may be installed. `wanted` is what the settings say about updates.
+pub fn update_waits(own: str, wanted: bool, home: str) -> bool needs { win.Win } {
+    let f = Latest.load(home)
+    if f.ready == "" { return false }
+    if !is_newer(f.ready, own) || f.ready == f.bad {
+        // it is here already
+        f.drop_waiting(home)
+        f.save(home)
+        return false
+    }
+    wanted || f.agreed
+}
+
+/// Puts the waiting version in the place of `program` and starts it. True if it runs, and then this process has
+/// nothing left to do. `patience` is how long to wait for a sign of it, in milliseconds.
+///
+/// Only one GlowTrail runs at a time, so whoever calls this must have made room for it.
+pub fn install(program: str, args: [str], own: str, home: str, patience: u32) -> bool needs { win.Win } {
+    let f = Latest.load(home)
+    let version = f.ready.clone()
+    // whoever has asked for it wants to know if it fails. Otherwise it is just tried again at the next start
+    let asked = f.agreed
+    f.agreed = false
+    let old = old_file(program)
+    let done = try swap_in(f, program, old, home)
+    if done is .Err(e) {
+        f.trouble = e.message()
+        if asked { f.news = "Version $version could not be installed: ${f.trouble}." }
+        if !f.is_whole(home) { f.drop_waiting(home) }
+        f.save(home)
+        return false
+    }
+    f.before = own.clone()
+    f.news = "GlowTrail was updated from $own to $version."
+    f.save(home)
+    if comes_up(program, args, patience) { return true }
+    // everything back to where it was, and not again
+    win.delete_file(program)
+    win.rename_file(old, program) catch { _ => () }
+    f.before = ""
+    f.trouble = "version $version did not start"
+    f.news = if asked { "Version $version did not start on this PC, so $own stays." } else { "" }
+    f.bad = version
+    f.drop_waiting(home)
+    f.save(home)
+    false
+}
+
+/// A program that runs can't be replaced, but it can be renamed.
+priv fn swap_in(f: Latest, program: str, old: str, home: str) needs { win.Win } fails { win.Fault } {
+    let data = win.read_file(waiting_file(home))?
+    if sum_of(data) != f.sum { fail win.Fault.new("the file has changed since it was downloaded") }
+    let draft = "$program.new"
+    win.delete_file(old)
+    // the folder may be one where only administrators can write
+    win.write_file(draft, data)?
+    let moved = try win.rename_file(program, old)
+    if moved is .Err(e) {
+        win.delete_file(draft)
+        fail e
+    }
+    let placed = try win.rename_file(draft, program)
+    if placed is .Err(e) {
+        win.rename_file(old, program) catch { _ => () }
+        win.delete_file(draft)
+        fail e
+    }
+}
+
+priv fn command(program: str, args: [str]) -> str {
+    let line = "\"$program\""
+    for a in args { line = "$line $a" }
+    line
+}
+
+/// Starts a program and waits for the sign that it works. False if it ends badly before that.
+priv fn comes_up(program: str, args: [str], patience: u32) -> bool needs { win.Win } {
+    let started = open_started()
+    defer { let _ = win.Win.close(started) }
+    let h = win.start(command(program, args), false) catch { _ => return false }
+    defer { let _ = win.Win.close(h) }
+    match win.wait([started, h], patience) {
+        .Some(1) => {
+            // somebody may also have closed it right away
+            let code: u32 = 1
+            let _ = win.Win.process_exit(h, mut code)
+            code == 0
+        }
+        // a slow PC is no reason to go back
+        _ => true
+    }
+}
+
+/// Starts this program once more. Only for the very end, when nothing of it is left.
+pub fn start_again(args: [str]) needs { win.Win } {
+    let h = win.start(command(win.own_path(), args), false) catch { _ => return }
+    let _ = win.Win.close(h)
+}
+
+// ---- the daily round ----
+
+// All in seconds. A new version has to run this long to count as one that works,
+const SIGN: f64 = 4.0
+/// the one before has surely ended after this,
+const TIDY: f64 = 40.0
+/// the internet can wait until everything else has started,
+const FIRST: f64 = 60.0
+/// and a helper that takes longer than this is stuck.
+const LIMIT: f64 = 600.0
+/// Never sleeps longer than this, because the PC may sleep as well in the meantime.
+const NAP: f64 = 3600.0
+/// While something fullscreen is in front, Windows throws messages away, so they wait this long for another try.
+const LATER: f64 = 30.0
+
+/// Sends the second process on its way when it is time, and takes in what it has found.
+pub struct Updater {
+    home: str
+    since: f64
+    signed: bool = false
+    /// The second process, while it works, and since when.
+    pub process: u64 = 0
+    begun: f64 = 0.0
+    /// The user wants to look now, and wants to hear what comes of it.
+    wish: bool = false
+    curious: bool = false
+    pub found: Latest
+}
+
+pub fn Updater.new(home: str) -> Updater needs { win.Win } { Updater { home: home.clone(), since: win.now(), found: Latest.load(home) } }
+
+/// The user wants to know now whether there is something new.
+pub fn Updater.look(mut u: Updater) {
+    u.curious = true
+    if u.process == 0 { u.wish = true }
+}
+
+/// The user has said yes to the version that is waiting. False if it is not there, or not at the moment.
+pub fn Updater.agree(mut u: Updater) -> bool needs { win.Win } {
+    if u.process != 0 || u.found.ready == "" { return false }
+    u.found.agreed = true
+    u.found.save(u.home)
+    true
+}
+
+/// Seconds until GitHub is to be asked again.
+fn Updater.due_in(u: Updater) -> f64 needs { win.Win } {
+    let now = win.unix_time()
+    let gap = if u.found.trouble == "" { DAY } else { SOON }
+    // the clock may have been set back
+    if now < u.found.asked || now - u.found.asked >= gap { 0.0 } else { (gap - (now - u.found.asked)).to_f64() }
+}
+
+/// How long nothing has to be done here, in milliseconds. `wanted` is whether to look by itself.
+pub fn Updater.rest(u: Updater, wanted: bool) -> u32 needs { win.Win } {
+    let t = win.now()
+    let next: Option<f64> = .None
+    if u.process != 0 { next = .Some(u.begun + LIMIT - t) } else {
+        if u.wish { return 0 }
+        if wanted { next = .Some(std.f64.max(u.since + FIRST - t, u.due_in())) }
+        if u.found.before != "" { next = .Some(std.f64.min(next ?? NAP, u.since + TIDY - t)) }
+        if u.signed && u.found.news != "" { next = .Some(std.f64.min(next ?? NAP, if is_covered() { LATER } else { 0.0 })) }
+    }
+    if !u.signed { next = .Some(std.f64.min(next ?? NAP, u.since + SIGN - t)) }
+    // a little longer, so that it is not a moment too early afterwards
+    if next is .Some(s) { (std.f64.clamp(s, 0.0, NAP) * 1000.0).to_u32() + 20 } else { win.FOREVER }
+}
+
+/// Does what is due. Gives what the user should be told, if there is anything.
+pub fn Updater.tick(mut u: Updater, wanted: bool) -> str needs { win.Win } {
+    let t = win.now()
+    let say = ""
+    if !u.signed && t - u.since >= SIGN {
+        // the version before may be waiting for this
+        u.signed = true
+        let h = open_started()
+        let _ = win.Win.event_set(h)
+        let _ = win.Win.close(h)
+    }
+    if u.process != 0 {
+        let ended = win.Win.wait(u.process, 0) == 0
+        if !ended && t - u.begun < LIMIT { return "" }
+        if !ended { let _ = win.Win.process_end(u.process, 1) }
+        let _ = win.Win.close(u.process)
+        u.process = 0
+        u.found = Latest.load(u.home)
+        if !ended {
+            u.found.asked = win.unix_time()
+            u.found.trouble = "no answer in time"
+            u.found.save(u.home)
+        }
+        if u.curious { say = u.found.answer(VERSION, wanted) }
+        u.curious = false
+    }
+    // from here on nobody else writes to the file
+    if u.signed && u.found.news != "" && say == "" && !is_covered() {
+        say = u.found.news.clone()
+        u.found.news = ""
+        u.found.save(u.home)
+    }
+    if u.found.before != "" && t - u.since >= TIDY {
+        win.delete_file(old_file(win.own_path()))
+        u.found.before = ""
+        u.found.save(u.home)
+    }
+    if u.wish || (wanted && t - u.since >= FIRST && u.due_in() <= 0.0) {
+        u.wish = false
+        match try win.start(command(win.own_path(), ["--update"]), true) {
+            .Ok(h) => {
+                u.process = h
+                u.begun = t
+            }
+            .Err(e) => {
+                u.found.asked = win.unix_time()
+                u.found.trouble = e.message()
+                if u.curious { say = u.found.answer(VERSION, wanted) }
+                u.curious = false
+            }
+        }
+    }
+    say
+}
+
+/// The second process does no harm if it goes on for a moment.
+pub fn Updater.close(mut u: Updater) needs { win.Win } {
+    if u.process != 0 { let _ = win.Win.close(u.process) }
+    u.process = 0
+}

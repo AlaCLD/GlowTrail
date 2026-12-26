@@ -20,6 +20,14 @@ pub shareable extern service Win {
     fn wait(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
     fn timer_new(sec: u64, name: u64, flags: u32, access: u32) -> u64 = "CreateWaitableTimerExW";
     fn timer_set(h: u64, @ptr due: [i64], period: i32, done: u64, arg: u64, wake: i32) -> i32 = "SetWaitableTimer";
+    fn wait_many(n: u32, @ptr h: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects";
+    fn event_new(sec: u64, manual: i32, on: i32, name: u64) -> u64 = "CreateEventW";
+    fn event_set(h: u64) -> i32 = "SetEvent";
+    fn clock(mut out: u64) = "GetSystemTimeAsFileTime";
+    fn process_start(app: u64, @ptr mut line: [u16], psec: u64, tsec: u64, inherit: i32, flags: u32, env: u64, dir: u64, @ptr start: [u64], @ptr mut out: [u64]) -> i32 = "CreateProcessW";
+    fn process_exit(h: u64, mut code: u32) -> i32 = "GetExitCodeProcess";
+    fn process_end(h: u64, code: u32) -> i32 = "TerminateProcess";
+    fn format_message(flags: u32, src: u64, code: u32, lang: u32, @ptr mut out: [u16], n: u32, args: u64) -> u32 = "FormatMessageW";
     fn mutex_new(sec: u64, own: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
     fn last_error() -> u32 = "GetLastError";
     fn own_thread() -> u32 = "GetCurrentThreadId";
@@ -39,11 +47,28 @@ pub shareable extern service Win {
     fn file_write(h: u64, @ptr from: [u8], n: u32, mut done: u32, over: u64) -> i32 = "WriteFile";
     fn file_size(h: u64, mut out: u64) -> i32 = "GetFileSizeEx";
     fn file_move(@ptr from: [u16], @ptr to: [u16], flags: u32) -> i32 = "MoveFileExW";
+    fn file_flush(h: u64) -> i32 = "FlushFileBuffers";
+    fn file_delete(@ptr name: [u16]) -> i32 = "DeleteFileW";
+    fn version_size(@ptr name: [u16], mut zero: u32) -> u32 = "GetFileVersionInfoSizeW";
+    fn version_read(@ptr name: [u16], zero: u32, n: u32, @ptr mut out: [u8]) -> i32 = "GetFileVersionInfoW";
+    fn version_find(@ptr data: [u8], @ptr what: [u16], mut out: u64, mut n: u32) -> i32 = "VerQueryValueW";
     fn file_kind(@ptr name: [u16]) -> u32 = "GetFileAttributesW";
     fn folder_new(@ptr name: [u16], sec: u64) -> i32 = "CreateDirectoryW";
+    fn folder_delete(@ptr name: [u16]) -> i32 = "RemoveDirectoryW";
     fn folder_watch(@ptr name: [u16], below: i32, what: u32) -> u64 = "FindFirstChangeNotificationW";
     fn folder_again(h: u64) -> i32 = "FindNextChangeNotification";
     fn folder_done(h: u64) -> i32 = "FindCloseChangeNotification";
+
+    // the web
+    fn web_open(name: u64, how: u32, proxy: u64, around: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn web_patience(h: u64, find: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn web_connect(h: u64, @ptr host: [u16], port: u32, zero: u32) -> u64 = "WinHttpConnect";
+    fn web_request(h: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, from: u64, types: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn web_send(h: u64, heads: u64, n: u32, data: u64, len: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest";
+    fn web_receive(h: u64, zero: u64) -> i32 = "WinHttpReceiveResponse";
+    fn web_status(h: u64, what: u32, name: u64, mut out: u32, mut n: u32, index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn web_read(h: u64, @ptr mut out: [u8], n: u32, mut done: u32) -> i32 = "WinHttpReadData";
+    fn web_close(h: u64) -> i32 = "WinHttpCloseHandle";
 
     // registry
     fn reg_text(h: u64, @ptr key: [u16], @ptr value: [u16], flags: u32, kind: u64, @ptr mut out: [u16], mut n: u32) -> i32 = "RegGetValueW";

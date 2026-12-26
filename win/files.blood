@@ -1,0 +1,110 @@
+/// Files as bytes, other programs, and what goes wrong with them. All of this is for updates.
+namespace win
+
+/// What Windows said no to.
+@derive(std.Eq)
+pub struct Fault { pub code: i32, pub text: str = "" }
+
+const E_FAIL: i32 = -2147467259
+
+pub fn Fault.new(text: str) -> Fault { Fault { code: E_FAIL, text: text.clone() } }
+
+/// The same in words, without a full stop.
+pub fn Fault.message(f: Fault) -> str needs { Win } {
+    if f.text != "" { return f.text.clone() }
+    let b: Vec<u16> = Vec.filled(512, 0)
+    // from the system, without line breaks
+    let n = Win.format_message(0x12FF, 0, f.code.to_u32(), 0, mut b, 512, 0)
+    let s = text_of(b.view_of()[0..n.to_u64()]).trim().clone()
+    if s == "" { return "error ${f.code}" }
+    if s.ends_with(".") { s[0..s.len() - 1].clone() } else { s }
+}
+
+pub fn last() -> Fault needs { Win } { Fault { code: (0x80070000 | (Win.last_error() & 0xFFFF)).to_i32() } }
+
+pub fn read_file(path: str) -> Vec<u8> needs { Win } fails { Fault } {
+    let h = Win.file_open(wide(path), 0x80000000, 7, 0, 3, 0x80, 0)
+    if h == NOTHING { fail last() }
+    defer { let _ = Win.close(h) }
+    let size: u64 = 0
+    let _ = Win.file_size(h, mut size)
+    if size > 64 * 1024 * 1024 { fail Fault.new("the file is too large") }
+    let out: Vec<u8> = Vec.zeroed_u8(size)
+    let done: u32 = 0
+    if size > 0 && Win.file_read(h, mut out, size.to_u32(), mut done, 0) == 0 { fail last() }
+    out.truncate(done.to_u64())
+    out
+}
+
+/// Replaces a file in one go, so that it is never half written, whatever happens.
+pub fn write_file(path: str, data: [u8]) needs { Win } fails { Fault } {
+    let draft = "$path.new"
+    write_whole(draft, data)?
+    if Win.file_move(wide(draft), wide(path), 1 | 8) == 0 { fail last() }
+}
+
+priv fn write_whole(path: str, data: [u8]) needs { Win } fails { Fault } {
+    let h = Win.file_open(wide(path), 0x40000000, 0, 0, 2, 0x80, 0)
+    if h == NOTHING { fail last() }
+    defer { let _ = Win.close(h) }
+    let done: u32 = 0
+    if data.len() > 0 && Win.file_write(h, data, data.len().to_u32(), mut done, 0) == 0 { fail last() }
+    if done.to_u64() != data.len() { fail Fault.new("the disk is full") }
+    let _ = Win.file_flush(h)
+}
+
+pub fn rename_file(from: str, to: str) needs { Win } fails { Fault } {
+    if Win.file_move(wide(from), wide(to), 1) == 0 { fail last() }
+}
+
+pub fn delete_file(path: str) needs { Win } { let _ = Win.file_delete(wide(path)) }
+
+/// The version a program's file says it has, such as "2.1.0". Empty if it says nothing.
+pub fn version_of(path: str) -> str needs { Win } {
+    let file = wide(path)
+    let zero: u32 = 0
+    let size = Win.version_size(file, mut zero)
+    if size == 0 { return "" }
+    let data: Vec<u8> = Vec.zeroed_u8(size.to_u64())
+    let at: u64 = 0
+    let n: u32 = 0
+    if Win.version_read(file, 0, size, mut data) == 0 || Win.version_find(data, wide("\\"), mut at, mut n) == 0 || n < 16 { return "" }
+    let b: [u32; 4] = [0; 4]
+    let _ = Win.get_longs(mut b, at, 16)
+    "${b[2] >> 16}.${b[2] & 0xFFFF}.${b[3] >> 16}"
+}
+
+/// Seconds since 1970, by the clock of the PC.
+pub fn unix_time() -> u64 needs { Win } {
+    let t: u64 = 0
+    Win.clock(mut t)
+    // from tenths of microseconds since 1601
+    if t < 116444736000000000 { 0 } else { (t - 116444736000000000) / 10000000 }
+}
+
+/// Sleeps until one of these is over or raised. None means the time ran out first.
+pub fn wait(events: [u64], ms: u32) -> Option<u64> needs { Win } {
+    let r = Win.wait_many(events.len().to_u32(), events, 0, ms).to_u64()
+    if r < events.len() { .Some(r) } else { .None }
+}
+
+/// A text at a place that stays, for Windows to look at. Free it with `forget`.
+pub fn lasting(s: str) -> u64 needs { Win } {
+    let w = wide(s)
+    let at = Win.alloc(Win.heap(), 8, w.len() * 2)
+    if at != 0 { let _ = Win.put_words(at, w, w.len() * 2) }
+    at
+}
+
+pub fn forget(p: u64) needs { Win } { if p != 0 { let _ = Win.free(Win.heap(), 0, p) } }
+
+/// Starts a program. Gives the process, which has to be closed. A `calm` one only gets what others leave of the
+/// processor.
+pub fn start(line: str, calm: bool) -> u64 needs { Win } fails { Fault } {
+    let text = wide(line)
+    let about: [u64; 13] = [104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let out: [u64; 3] = [0; 3]
+    if Win.process_start(0, mut text, 0, 0, 0, 0x08000000 | (if calm { 0x40 } else { 0 }), 0, 0, about, mut out) == 0 { fail last() }
+    let _ = Win.close(out[1])
+    out[0]
+}

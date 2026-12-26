@@ -1,7 +1,7 @@
 /// The icon in the notification area with its menu, the hotkey, and the settings file.
 namespace app
 
-pub const VERSION: str = "2.0.4"
+pub const VERSION: str = "2.1.0"
 
 /// What can be chosen in the menu.
 @derive(Copy, std.Eq, Show)
@@ -18,6 +18,9 @@ pub enum Do {
     Contrast
     Fullscreen
     Startup
+    Updates
+    Look
+    Install
     Edit
     Reset
     Quit
@@ -37,9 +40,10 @@ pub fn Settings.after(s: Settings, what: Do) -> Settings {
         .Clicks => Settings { clicks: !s.clicks, ..s }
         .Contrast => Settings { high_contrast: !s.high_contrast, ..s }
         .Fullscreen => Settings { hide_fullscreen: !s.hide_fullscreen, ..s }
-        // the user's own colours are work, and stay
-        .Reset => Settings { outer: s.outer, mid: s.mid, inner: s.inner, ..Settings {} }
-        .Startup | .Edit | .Quit => s
+        .Updates => Settings { updates: !s.updates, ..s }
+        // the user's own colours are work, and stay. And whether this goes online has nothing to do with looks
+        .Reset => Settings { outer: s.outer, mid: s.mid, inner: s.inner, updates: s.updates, ..Settings {} }
+        .Startup | .Look | .Install | .Edit | .Quit => s
     }
 }
 
@@ -63,8 +67,16 @@ fn choice(text: str, now: f32, all: [(str, f32)], act: fn(f32) -> Do) -> Line {
     Line { text: text.clone(), sub }
 }
 
+/// What the menu has to know about new versions: the one that is waiting, and whether GitHub is being asked.
+pub struct Offer { pub ready: str = "", pub busy: bool = false }
+
+priv fn Offer.line(o: Offer) -> Line {
+    if o.busy { return Line { text: "Looking for a new version…" } }
+    if o.ready != "" { tick("Restart and update to ${o.ready}", .Install, false) } else { tick("Look for a new version now", .Look, false) }
+}
+
 /// The menu. `secret` shows what isn't there otherwise.
-pub fn menu_of(s: Settings, startup: bool, hotkey: bool, secret: bool) -> Vec<Line> {
+pub fn menu_of(s: Settings, startup: bool, hotkey: bool, secret: bool, offer: Offer) -> Vec<Line> {
     let colors: Vec<Line> = []
     let i: u64 = 0
     for c in colours() {
@@ -91,6 +103,9 @@ pub fn menu_of(s: Settings, startup: bool, hotkey: bool, secret: bool) -> Vec<Li
         tick("High contrast (light backgrounds)", .Contrast, s.high_contrast)
         tick("Hide in fullscreen apps and games", .Fullscreen, s.hide_fullscreen)
         tick("Launch at startup", .Startup, startup)
+        Line {}
+        tick("Update by itself", .Updates, s.updates)
+        offer.line()
         Line {}
         tick("Edit settings file…", .Edit, false)
         tick("Reset to defaults", .Reset, false)
@@ -187,6 +202,12 @@ priv struct Tray { window: u64, icon: u64 = 0, hidden: bool }
 // How long what Windows wants to know about an icon is, and where in it the text is.
 const ABOUT: u64 = 976
 const ABOUT_TIP: u64 = 40
+// The same for a message, its title and how it looks.
+const ABOUT_NEWS: u64 = 304
+const ABOUT_TITLE: u64 = 820
+const ABOUT_LOOK: u64 = 948
+/// How much text fits into a message.
+const NEWS: u64 = 255
 
 /// `what` is 0 for a new icon, 1 for another one and 2 for none.
 fn Tray.tell(mut t: Tray, what: u32, s: Settings) needs { win.Win } {
@@ -205,22 +226,40 @@ fn Tray.tell(mut t: Tray, what: u32, s: Settings) needs { win.Win } {
     win.put32(mut d, 20, 7)
     win.put32(mut d, 24, win.FROM_ICON)
     win.put64(mut d, 32, icon)
-    let i: u64 = 0
-    for c in win.wide(if s.enabled { "GlowTrail" } else { "GlowTrail (off)" }) {
-        win.put16(mut d, ABOUT_TIP + i * 2, c)
-        i += 1
-    }
+    put_text(mut d, ABOUT_TIP, if s.enabled { "GlowTrail" } else { "GlowTrail (off)" }, 127)
     if win.Win.icon_notify(what, d) == 0 && what == 1 { let _ = win.Win.icon_notify(0, d) }
     if t.icon != 0 { let _ = win.Win.icon_end(t.icon) }
     t.icon = icon
 }
 
+fn put_text(mut to: [u8], at: u64, text: str, most: u64) {
+    let i: u64 = 0
+    for c in win.wide(text) {
+        if i < most { win.put16(mut to, at + i * 2, c) }
+        i += 1
+    }
+}
+
+/// Shows a message of Windows' own kind, with our icon.
+fn Tray.say(t: Tray, text: str) needs { win.Win } {
+    if t.hidden || text == "" { return }
+    let d: Vec<u8> = Vec.zeroed_u8(ABOUT)
+    win.put32(mut d, 0, ABOUT.to_u32())
+    win.put64(mut d, 8, t.window)
+    win.put32(mut d, 16, 1)
+    win.put32(mut d, 20, 0x10)
+    put_text(mut d, ABOUT_NEWS, text, NEWS)
+    put_text(mut d, ABOUT_TITLE, "GlowTrail", 63)
+    win.put32(mut d, ABOUT_LOOK, 4)
+    let _ = win.Win.icon_notify(1, d)
+}
+
 /// Asks what to do, with the menu at the mouse.
-fn ask(window: u64, s: Settings, hotkey: bool) -> Option<Do> needs { win.Win } {
+fn ask(window: u64, s: Settings, hotkey: bool, offer: Offer) -> Option<Do> needs { win.Win } {
     let secret = win.Win.key_now(0x10) < 0
     let menu = win.Win.menu_new()
     let acts: Vec<Do> = []
-    fill(menu, menu_of(s, starts_with_windows(), hotkey, secret), mut acts)
+    fill(menu, menu_of(s, starts_with_windows(), hotkey, secret, offer), mut acts)
     let at: [i32; 2] = [0; 2]
     let _ = win.Win.mouse_at(mut at)
     // without this the menu stays open when the user clicks elsewhere
@@ -232,30 +271,39 @@ fn ask(window: u64, s: Settings, hotkey: bool) -> Option<Do> needs { win.Win } {
     if n > 0 && n.to_u64() <= acts.len() { .Some(acts[n.to_u64() - 1]) } else { .None }
 }
 
-/// Everything that isn't drawing. Returns when the user quits.
-pub fn serve(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, first: Settings, quiet: bool) needs { win.Win } {
+/// Everything that isn't drawing. Returns when the user quits, or wants the new version. Then it is true.
+pub fn serve(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, first: Settings, quiet: bool) -> bool needs { win.Win } {
     let s = first
     let msg: [u64; 6] = [0; 6]
     let window = win.window(class_name("GlowTrailTray"), NOT_IN_TASKBAR)
-    if window == 0 { return }
+    if window == 0 { return false }
     dark_menus()
     let hotkey = !quiet && win.Win.hotkey(0, 1, 0x4003, 0x54) != 0
     let t = Tray { window, hidden: quiet }
     t.tell(0, s)
     // notices when the file is changed in an editor
     let watch = win.Win.folder_watch(win.wide(folder()), 0, 0x11)
-    let watching: u32 = if watch != win.NOTHING && watch != 0 { 1 } else { 0 }
+    let watching = watch != win.NOTHING && watch != 0
+    let updater = Updater.new(folder())
+    let install = false
     let open = true
     while open {
         let next = s
         let save = false
-        if win.Win.message_wait(watching, [watch], win.FOREVER, 0x04FF, 4) == 0 && watching == 1 {
+        let things: [u64; 2] = [0; 2]
+        let n: u32 = 0
+        for h in [if watching { watch } else { 0 }, updater.process] {
+            if h == 0 { continue }
+            things[n.to_u64()] = h
+            n += 1
+        }
+        if win.Win.message_wait(n, things, updater.rest(s.updates), 0x04FF, 4) == 0 && watching {
             let _ = win.Win.folder_again(watch)
             if win.read_text(file()) is .Some(text) { next = parse(text, s) }
         }
         while open && win.next(mut msg) is .Some(m) {
             let act: Option<Do> = match m.0 {
-                win.FROM_ICON => if m.1 == 0x0202 || m.1 == 0x0205 { ask(window, next, hotkey) } else { .None }
+                win.FROM_ICON => if m.1 == 0x0202 || m.1 == 0x0205 { ask(window, next, hotkey, Offer { ready: updater.found.ready.clone(), busy: updater.process != 0 }) } else { .None }
                 // WM_HOTKEY
                 0x0312 => .Some(.Toggle)
                 win.CLOSE => .Some(.Quit)
@@ -269,6 +317,11 @@ pub fn serve(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, first: Settings, 
             match a {
                 .Quit => { open = false }
                 .Startup => start_with_windows(!starts_with_windows())
+                .Look => updater.look()
+                .Install => {
+                    install = updater.agree()
+                    open = !install
+                }
                 .Edit => {
                     if !win.exists(file()) { let _ = next.save() }
                     let _ = win.Win.shell_open(0, win.wide("open"), win.wide(file()), 0, 0, 1)
@@ -291,9 +344,12 @@ pub fn serve(mail: view std.sync.Shared<std.sync.Mutex<Mail>>, first: Settings, 
             if save { let _ = s.save() }
             if other { t.tell(1, s) }
         }
+        if open { t.say(updater.tick(s.updates)) }
     }
+    updater.close()
     t.tell(2, s)
     if hotkey { let _ = win.Win.hotkey_end(0, 1) }
-    if watching == 1 { let _ = win.Win.folder_done(watch) }
+    if watching { let _ = win.Win.folder_done(watch) }
     let _ = win.Win.window_end(window)
+    install
 }

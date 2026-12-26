@@ -4,7 +4,7 @@ namespace settings_tests
 const D: app.Settings = app.Settings {}
 
 test "the file says what the settings are" {
-    let s = app.Settings { enabled: false, preset: app.CUSTOM, width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6, taper: 0.5, follow: 0.35, sparks: false, clicks: false, high_contrast: true, hide_fullscreen: false, outer: 0x010203, mid: 0xA0B0C0, inner: 0xFFFFFF }
+    let s = app.Settings { enabled: false, preset: app.CUSTOM, width: 3.0, length: 1600.0, glow: 30.0, fade: 1.6, taper: 0.5, follow: 0.35, sparks: false, clicks: false, high_contrast: true, hide_fullscreen: false, updates: false, outer: 0x010203, mid: 0xA0B0C0, inner: 0xFFFFFF }
     assert(app.parse(s.text(), D) == s)
     assert(app.parse(D.text(), s) == D)
     for i in 0..app.PRESETS { assert(app.parse(app.Settings { preset: i, ..D }.text(), D).preset == i) }
@@ -32,13 +32,13 @@ fn labels(lines: [app.Line]) -> str {
 }
 
 test "nobody gets told about the blood" {
-    assert(!labels(app.menu_of(D, false, true, false)).contains("Rage"))
+    assert(!labels(app.menu_of(D, false, true, false, app.Offer {})).contains("Rage"))
     assert(!D.text().contains("blood"))
-    assert(labels(app.menu_of(D, false, true, true)).contains("Blood Rage"))
+    assert(labels(app.menu_of(D, false, true, true, app.Offer {})).contains("Blood Rage"))
     // whoever has found it can see that it is on, and get away from it
     let s = app.parse("preset = blood", D)
     assert(s.kind() == .Blood)
-    assert(labels(app.menu_of(s, false, true, false)).contains("Blood Rage"))
+    assert(labels(app.menu_of(s, false, true, false, app.Offer {})).contains("Blood Rage"))
 }
 
 fn marked(lines: [app.Line], mut out: Vec<app.Do>, mut all: Vec<app.Do>) {
@@ -53,20 +53,37 @@ fn marked(lines: [app.Line], mut out: Vec<app.Do>, mut all: Vec<app.Do>) {
 
 test "every line of the menu does what it says" {
     let (on, all): (Vec<app.Do>, Vec<app.Do>) = ([], [])
-    marked(app.menu_of(D, false, true, true), mut on, mut all)
-    // colour, width, length, glow, fade, motion, and the four that are on
-    assert(on.len() == 10)
+    marked(app.menu_of(D, false, true, true, app.Offer {}), mut on, mut all)
+    // colour, width, length, glow, fade, motion, and the five that are on
+    assert(on.len() == 11)
     for a in all {
         let s = D.after(a)
         assert(s == s.sane())
         let (now, _all): (Vec<app.Do>, Vec<app.Do>) = ([], [])
-        marked(app.menu_of(s, false, true, false), mut now, mut _all)
+        marked(app.menu_of(s, false, true, false, app.Offer {}), mut now, mut _all)
         match a {
             .Colour(_) | .Width(_) | .Length(_) | .Glow(_) | .Fade(_) | .Motion(_) => assert(now.contains(a))
-            .Startup | .Edit | .Quit | .Reset => assert(s == D)
+            .Startup | .Look | .Install | .Edit | .Quit | .Reset => assert(s == D)
             _ => assert(s != D && s.after(a) == D)
         }
     }
+}
+
+test "the menu says what there is to do about new versions" {
+    for (ready, busy) in [("", false), ("9.8.7", false), ("", true), ("9.8.7", true)] {
+        let menu = app.menu_of(D, false, true, false, app.Offer { ready: ready.clone(), busy })
+        let (_on, all): (Vec<app.Do>, Vec<app.Do>) = ([], [])
+        marked(menu, mut _on, mut all)
+        // one of them, and none while GitHub is being asked
+        assert(all.contains(.Look) == (!busy && ready == "") && all.contains(.Install) == (!busy && ready != ""))
+        assert(labels(menu).contains("update to 9.8.7") == (!busy && ready != ""))
+        assert(labels(menu).contains("Looking for") == busy)
+    }
+}
+
+test "resetting the looks does not go online" {
+    assert(!app.Settings { updates: false, ..D }.after(.Reset).updates)
+    assert(app.parse("updates = off", D) == app.Settings { updates: false, ..D })
 }
 
 test "colours for everything" {

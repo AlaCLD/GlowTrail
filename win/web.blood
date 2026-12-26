@@ -1,0 +1,66 @@
+/// Gets files from the web. Only the helper that looks for updates does that, see `app/update.blood`.
+namespace win
+
+priv struct Address { host: str, port: u32, path: str, safe: bool }
+
+/// Everything has to be encrypted. The exception is this PC itself, for the tests.
+priv fn read_address(url: str) -> Address fails { Fault } {
+    let safe = std.text.starts_with(url, "https://")
+    if !safe && !std.text.starts_with(url, "http://127.0.0.1:") { fail Fault.new("not a safe address: $url") }
+    let rest = url[if safe { 8 } else { 7 }..url.len()].clone()
+    let end = rest.find("/") catch { _ => rest.len() }
+    let host = rest[0..end].clone()
+    let port: u32 = if safe { 443 } else { 80 }
+    let at = host.find(":") catch { _ => host.len() }
+    if at < host.len() {
+        port = (std.text.parse_u64(host[at + 1..host.len()]) catch { _ => fail Fault.new("not an address: $url") }).to_u32()
+        host = host[0..at].clone()
+    }
+    Address { host, port, path: if end < rest.len() { rest[end..rest.len()].clone() } else { "/" }, safe }
+}
+
+/// Windows has no words for what goes wrong here, only numbers from 12000 on.
+priv fn web_fault() -> Fault needs { Win } {
+    let code = Win.last_error()
+    match code {
+        12002 => Fault.new("no answer in time")
+        12007 => Fault.new("the name of the server is not known, so there may be no internet")
+        12029 | 12030 => Fault.new("no connection to the server")
+        12175 => Fault.new("the connection is not safe")
+        _ => if code >= 12000 && code < 13000 { Fault.new("web error $code") } else { Fault { code: (0x80070000 | (code & 0xFFFF)).to_i32() } }
+    }
+}
+
+/// Reads all of it, and gives up if that is more than `most` bytes. Follows the server to other addresses,
+/// but never from a safe one to one that isn't.
+pub fn fetch(url: str, most: u64) -> Vec<u8> needs { Win } fails { Fault } {
+    let a = read_address(url)?
+    let name = lasting("GlowTrail")
+    // with the proxy that Windows is set to
+    let web = Win.web_open(name, 4, 0, 0, 0)
+    forget(name)
+    if web == 0 { fail web_fault() }
+    defer { let _ = Win.web_close(web) }
+    let _ = Win.web_patience(web, 10000, 10000, 15000, 30000)
+    let line = Win.web_connect(web, wide(a.host), a.port, 0)
+    if line == 0 { fail web_fault() }
+    defer { let _ = Win.web_close(line) }
+    let ask = Win.web_request(line, wide("GET"), wide(a.path), 0, 0, 0, if a.safe { 0x00800000 } else { 0 })
+    if ask == 0 { fail web_fault() }
+    defer { let _ = Win.web_close(ask) }
+    if Win.web_send(ask, 0, 0, 0, 0, 0, 0) == 0 || Win.web_receive(ask, 0) == 0 { fail web_fault() }
+    let status: u32 = 0
+    let size: u32 = 4
+    if Win.web_status(ask, 19 | 0x20000000, 0, mut status, mut size, 0) == 0 { fail web_fault() }
+    if status != 200 { fail Fault.new("the server said $status") }
+    let all: Vec<u8> = []
+    let part: Vec<u8> = Vec.zeroed_u8(65536)
+    loop {
+        let n: u32 = 0
+        if Win.web_read(ask, mut part, 65536, mut n) == 0 { fail web_fault() }
+        if n == 0 { break }
+        if all.len() + n.to_u64() > most { fail Fault.new("more than was announced") }
+        for i in 0..n.to_u64() { all.push(part[i]) }
+    }
+    all
+}
